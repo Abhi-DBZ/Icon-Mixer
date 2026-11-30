@@ -238,11 +238,11 @@ fun ExportScreen(nav: NavHostController, themeId: Long) {
                     ) { vm.settings.setLiveColours(it) }
                     if (live && android.os.Build.VERSION.SDK_INT >= 31) {
                         OptionLabel("Icon colours \u00b7 Material You icons")
-                        ColourPicker(wallpaper = t.iconColour == null, seed = t.iconColour ?: 0, swatch = 34,
+                        ColourPicker(wallpaper = t.iconColour == null, seed = t.iconColour ?: 0, swatch = 34, oneRow = true,
                             onWallpaper = { vm.setIconColour(null) }, onColour = { vm.setIconColour(it) })
                         Text(
-                            if (t.iconColour == null) "Icons follow your wallpaper colours"
-                            else "Icons use this colour, whatever your wallpaper. Rebuild the pack after changing.",
+                            if (t.iconColour == null) "Following your wallpaper · swipe for more colours"
+                            else "Your colour · rebuild the pack to apply",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp),
                         )
@@ -361,21 +361,21 @@ private fun IconColourPreview(themeId: Long, shape: IconShape, fgScale: Float, c
     val r = rows ?: return
     if (r.all { it.isEmpty() }) return
     val labels = listOf("Light", "Dark")
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
         r.forEachIndexed { i, icons ->
             val dark = i == 1
             Row(
-                Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                Modifier.fillMaxWidth().padding(vertical = 2.dp)
                     .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
                     .background(if (dark) androidx.compose.ui.graphics.Color(0xFF1B1B1F) else androidx.compose.ui.graphics.Color(0xFFF4F3F8))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(labels[i], style = MaterialTheme.typography.labelSmall,
                     color = if (dark) androidx.compose.ui.graphics.Color(0xFFC8C6D0) else androidx.compose.ui.graphics.Color(0xFF47464F),
                     modifier = Modifier.width(34.dp))
-                icons.forEach { androidx.compose.foundation.Image(it, null, Modifier.size(34.dp)) }
+                icons.forEach { androidx.compose.foundation.Image(it, null, Modifier.size(30.dp)) }
             }
         }
     }
@@ -422,13 +422,31 @@ private fun SwitchRow(title: String, hint: String, checked: Boolean, onChange: (
 /** Wallpaper colours (Android 12+) or one of the app colours; the chosen one shows a tick. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ColourPicker(wallpaper: Boolean, seed: Int, swatch: Int = 48, onWallpaper: () -> Unit, onColour: (Int) -> Unit) {
-    val cs = MaterialTheme.colorScheme
+internal fun ColourPicker(wallpaper: Boolean, seed: Int, swatch: Int = 48, oneRow: Boolean = false,
+                          onWallpaper: () -> Unit, onColour: (Int) -> Unit) {
+    if (oneRow) {
+        // One line that scrolls sideways, opened at the chosen colour.
+        val state = androidx.compose.foundation.rememberScrollState()
+        val index = if (wallpaper) 0 else APP_COLOURS.indexOfFirst { it.second == seed }.coerceAtLeast(0) + 1
+        val step = with(androidx.compose.ui.platform.LocalDensity.current) { (swatch + 8).dp.roundToPx() }
+        androidx.compose.runtime.LaunchedEffect(Unit) { state.scrollTo(((index - 2).coerceAtLeast(0)) * step) }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(state).padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) { ColourPickerItems(wallpaper, seed, swatch, onWallpaper, onColour) }
+        return
+    }
     FlowRow(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
+    ) { ColourPickerItems(wallpaper, seed, swatch, onWallpaper, onColour) }
+}
+
+@Composable
+private fun ColourPickerItems(wallpaper: Boolean, seed: Int, swatch: Int, onWallpaper: () -> Unit, onColour: (Int) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    run {
         if (android.os.Build.VERSION.SDK_INT >= 31) {
             Swatch(selected = wallpaper, fill = cs.surfaceContainerHighest, label = "Wallpaper colours", size = swatch, onClick = onWallpaper) {
                 Icon(Icons.Outlined.Wallpaper, null, tint = if (wallpaper) cs.onPrimary else cs.onSurfaceVariant)
