@@ -19,8 +19,8 @@ android {
         applicationId = "com.iconforge.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 31
-        versionName = "1.18.2"
+        versionCode = 32
+        versionName = "1.18.3"
     }
 
     // The app's own signing key (keystore/). Not the key that signs exported

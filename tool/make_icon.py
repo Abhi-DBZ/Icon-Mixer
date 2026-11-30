@@ -9,7 +9,7 @@ import os
 
 RES = os.path.join(os.path.dirname(__file__), "..", "app", "src", "main", "res", "drawable")
 
-BG = "#00000000"   # transparent: no background plate (option B, approved 2026-11-25)
+BG = "#FFFFFFFF"   # white plate: a transparent one shows as a BLACK plate on OnePlus/OxygenOS (2026-11-30)
 TILES = ["#FF2B3A9E", "#FF5468DC", "#FF8C9BF2"]   # top-left, top-right, bottom-left
 SPARKLE = "#FFFF7A59"
 N = 4.5          # squircle exponent
