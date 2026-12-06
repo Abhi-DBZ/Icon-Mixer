@@ -188,7 +188,7 @@ private class GroupScope {
     fun item(icon: ImageVector, title: String, hint: String?, value: String? = null,
              trailing: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
         rows += { shape ->
-            SettingRow(icon, title, hint, shape, onClick) {
+            SettingRow(icon, title, hint, shape, onClick = onClick) {
                 when {
                     trailing != null -> trailing()
                     value != null -> {
@@ -203,7 +203,7 @@ private class GroupScope {
     }
 
     fun toggle(icon: ImageVector, title: String, hint: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-        rows += { shape -> SettingRow(icon, title, hint, shape, enabled = enabled, onClick = { onChange(!checked) }) {
+        rows += { shape -> SettingRow(icon, title, hint, shape, onClick = { onChange(!checked) }, enabled = enabled) {
             Switch(checked, onChange, enabled = enabled)
         } }
     }
@@ -228,8 +228,8 @@ private fun Group(title: String, build: GroupScope.() -> Unit) {
 
 @Composable
 private fun SettingRow(
-    icon: ImageVector, title: String, hint: String?, shape: RoundedCornerShape, enabled: Boolean = true, onClick: () -> Unit,
-    trailing: @Composable () -> Unit,
+    icon: ImageVector, title: String, hint: String?, shape: RoundedCornerShape, onClick: () -> Unit,
+    enabled: Boolean = true, trailing: @Composable () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     Surface(shape = shape, color = cs.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
