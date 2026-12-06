@@ -112,6 +112,10 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
         if (uri != null) vm.import(uri)
     }
     val newApps = apps.filter { it.isNew }
+    val previewIcons = remember(apps, activeMaps) {
+        apps.mapNotNull { app -> activeMaps[app.componentKey]?.let { IconSrc.of(it, app) } }
+            .distinctBy { it.key }.take(7)
+    }
 
     Scaffold(
         topBar = {
@@ -186,10 +190,6 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
                     ) { Button(onClick = { showNew = true }) { Text("Choose an icon pack") } }
                 }
             } else {
-                val previewIcons = remember(apps, activeMaps) {
-                    apps.mapNotNull { app -> activeMaps[app.componentKey]?.let { IconSrc.of(it, app) } }
-                        .distinctBy { it.key }.take(7)
-                }
                 item {
                     ActiveThemeCard(
                         t, coverage, packs, reviewCount, previewIcons, nav, vm,

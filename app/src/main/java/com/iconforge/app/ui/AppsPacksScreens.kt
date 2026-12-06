@@ -100,9 +100,10 @@ fun AppsScreen(vm: MainViewModel, nav: NavHostController) {
                     FilterChip(status == 2, { status = if (status == 2) 0 else 2 }, { Text("Missing icon") })
                 }
             }
+            val activeTheme = theme
             Text(
-                if (theme == null) "Create a theme to see which apps have icons."
-                else "Showing icons for “${theme!!.name}” · tap an app to change",
+                if (activeTheme == null) "Create a theme to see which apps have icons."
+                else "Showing icons for “${activeTheme.name}” · tap an app to change",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
