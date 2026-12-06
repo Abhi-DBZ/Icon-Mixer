@@ -31,7 +31,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FileDownload
-import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.NewReleases
 import androidx.compose.material.icons.outlined.Palette
@@ -66,6 +66,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -80,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import com.iconforge.app.Routes
 import com.iconforge.app.core.Coverage
+import com.iconforge.app.core.IconShape
 import com.iconforge.app.core.IconSrc
 import com.iconforge.app.data.IconPackEntity
 import com.iconforge.app.data.ThemeEntity
@@ -117,7 +119,7 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
                 title = { Text("Icon Mixer") },
                 actions = {
                     IconButton(onClick = { importer.launch(arrayOf("application/zip", "application/vnd.android.package-archive", "application/octet-stream")) }) {
-                        Icon(Icons.Outlined.FileUpload, "Import theme")
+                        Icon(Icons.Outlined.FolderOpen, "Import theme")
                     }
                     IconButton(onClick = { vm.refresh() }) { Icon(Icons.Outlined.Refresh, "Rescan") }
                 },
@@ -184,7 +186,20 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
                     ) { Button(onClick = { showNew = true }) { Text("Choose an icon pack") } }
                 }
             } else {
-                item { ActiveThemeCard(t, coverage, packs, reviewCount, nav, vm) { autoFillFor = t.id } }
+                val previewIcons = remember(apps, activeMaps) {
+                    apps.mapNotNull { app -> activeMaps[app.componentKey]?.let { IconSrc.of(it, app) } }
+                        .distinctBy { it.key }.take(7)
+                }
+                item {
+                    ActiveThemeCard(
+                        t, coverage, packs, reviewCount, previewIcons, nav, vm,
+                        onAutoFill = { autoFillFor = t.id },
+                        onRename = { renaming = t },
+                        onDuplicate = { vm.duplicate(t.id) },
+                        onShare = { vm.shareTheme(t.id) { f -> shareFile(ctx, f, "application/zip", "Share theme") } },
+                        onDelete = { deleting = t },
+                    )
+                }
                 if (newApps.isNotEmpty()) item {
                     // One quiet row: new apps' icons, Review, and a clear close button.
                     Card(
@@ -210,7 +225,7 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
                 }
             }
 
-            if (themes.isNotEmpty()) {
+            if (themes.size > 1) {
                 item { SectionTitle("Your themes") }
                 items(themes, key = { it.id }) { th ->
                     ThemeRow(
@@ -255,9 +270,30 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
 }
 
 @Composable
+private fun ThemeMenuButton(
+    onEdit: () -> Unit, onRename: () -> Unit, onDuplicate: () -> Unit,
+    onPreview: () -> Unit, onExport: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "Theme options") }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text("Edit icons") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) }, onClick = { menu = false; onEdit() })
+            DropdownMenuItem(text = { Text("Preview") }, leadingIcon = { Icon(Icons.Outlined.Visibility, null) }, onClick = { menu = false; onPreview() })
+            DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) }, onClick = { menu = false; onRename() })
+            DropdownMenuItem(text = { Text("Duplicate") }, leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) }, onClick = { menu = false; onDuplicate() })
+            DropdownMenuItem(text = { Text("Export") }, leadingIcon = { Icon(Icons.Outlined.FileDownload, null) }, onClick = { menu = false; onExport() })
+            DropdownMenuItem(text = { Text("Share") }, leadingIcon = { Icon(Icons.Outlined.Share, null) }, onClick = { menu = false; onShare() })
+            DropdownMenuItem(text = { Text("Delete") }, leadingIcon = { Icon(Icons.Outlined.Delete, null) }, onClick = { menu = false; onDelete() })
+        }
+    }
+}
+
+@Composable
 private fun ActiveThemeCard(
-    t: ThemeEntity, coverage: Coverage, packs: List<IconPackEntity>, reviewCount: Int,
+    t: ThemeEntity, coverage: Coverage, packs: List<IconPackEntity>, reviewCount: Int, previewIcons: List<IconSrc>,
     nav: NavHostController, vm: MainViewModel, onAutoFill: () -> Unit,
+    onRename: () -> Unit, onDuplicate: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit,
 ) {
     val base = packs.firstOrNull { it.packageName == t.basePack }
     // Raised card on a light surface: tinted buttons stay visible in light mode too.
@@ -268,7 +304,7 @@ private fun ActiveThemeCard(
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
-        Column(Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
+        Column(Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(t.name, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -277,14 +313,30 @@ private fun ActiveThemeCard(
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
-                    if (coverage.missing > 0) Text("${coverage.missing} missing", style = MaterialTheme.typography.bodySmall,
+                    if (coverage.missing > 0) Text("${coverage.missing} missing · tap card to edit all", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error)
                     else Text("All apps themed", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 }
                 CoverageRing(coverage, size = 60.dp)
+                ThemeMenuButton(
+                    onEdit = { nav.navigate(Routes.editor(t.id)) },
+                    onRename = onRename,
+                    onDuplicate = onDuplicate,
+                    onPreview = { nav.navigate(Routes.preview(t.id)) },
+                    onExport = { nav.navigate(Routes.export(t.id)) },
+                    onShare = onShare,
+                    onDelete = onDelete,
+                )
+            }
+            if (previewIcons.isNotEmpty()) {
+                CompositionLocalProvider(LocalIconShape provides IconShape.of(t.iconShape), LocalIconScale provides t.iconScale) {
+                    Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        previewIcons.forEach { IconImage(it, 32.dp) }
+                    }
+                }
             }
             if (t.exportCount > 0 && t.updatedAt > t.lastExportedAt) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
                     Icon(Icons.Outlined.Sync, null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(16.dp))
                     Gap(w = 6.dp)
                     Text("Changed since last export", style = MaterialTheme.typography.labelMedium,
@@ -301,7 +353,7 @@ private fun ActiveThemeCard(
                     TextButton(onClick = { nav.navigate(Routes.editor(t.id, "REVIEW")) }) { Text("Review") }
                 }
             }
-            Gap(h = 10.dp)
+            Gap(h = 12.dp)
             val compact = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
             val h = Modifier.height(36.dp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -332,7 +384,6 @@ private fun ThemeRow(
     theme: ThemeEntity, active: Boolean, onClick: () -> Unit, onEdit: () -> Unit, onRename: () -> Unit,
     onDuplicate: () -> Unit, onExport: () -> Unit, onDelete: () -> Unit, onPreview: () -> Unit, onShare: () -> Unit,
 ) {
-    var menu by remember { mutableStateOf(false) }
     // Short date ("26 Nov"); the year only when it isn't this year.
     val date = remember(theme.updatedAt) {
         val now = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
@@ -365,18 +416,7 @@ private fun ThemeRow(
                 }
             }
         }
-        Box {
-            IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "Theme options") }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(text = { Text("Edit icons") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) }, onClick = { menu = false; onEdit() })
-                DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) }, onClick = { menu = false; onRename() })
-                DropdownMenuItem(text = { Text("Duplicate") }, leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) }, onClick = { menu = false; onDuplicate() })
-                DropdownMenuItem(text = { Text("Preview") }, leadingIcon = { Icon(Icons.Outlined.Visibility, null) }, onClick = { menu = false; onPreview() })
-                DropdownMenuItem(text = { Text("Export") }, leadingIcon = { Icon(Icons.Outlined.FileDownload, null) }, onClick = { menu = false; onExport() })
-                DropdownMenuItem(text = { Text("Share") }, leadingIcon = { Icon(Icons.Outlined.Share, null) }, onClick = { menu = false; onShare() })
-                DropdownMenuItem(text = { Text("Delete") }, leadingIcon = { Icon(Icons.Outlined.Delete, null) }, onClick = { menu = false; onDelete() })
-            }
-        }
+        ThemeMenuButton(onEdit, onRename, onDuplicate, onPreview, onExport, onShare, onDelete)
     }
 }
 

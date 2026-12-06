@@ -8,6 +8,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
+import com.iconforge.app.Routes
 import com.iconforge.app.app
 import com.iconforge.app.core.IconShape
 import com.iconforge.app.core.IconSrc
@@ -152,6 +154,13 @@ fun PreviewScreen(main: MainViewModel, nav: NavHostController, themeId: Long) {
                         Icon(Icons.Outlined.Image, "Background photo", tint = ink)
                     }
                 }
+                if (highlight) {
+                    Text(
+                        "Red dots are missing icons · tap any icon to change it",
+                        style = label,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                    )
+                }
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columns),
                     modifier = Modifier.weight(1f),
@@ -159,7 +168,12 @@ fun PreviewScreen(main: MainViewModel, nav: NavHostController, themeId: Long) {
                 ) {
                     items(sorted, key = { it.componentKey }) { app ->
                         val m = byKey[app.componentKey]
-                        Column(Modifier.padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(
+                            Modifier.clip(RoundedCornerShape(14.dp))
+                                .clickable { nav.navigate(Routes.picker(themeId, listOf(app.componentKey))) }
+                                .padding(vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
                             Box {
                                 // An app without an icon shows its normal icon, as on the real home screen.
                                 IconImage(IconSrc.of(m, app) ?: IconSrc.original(app), if (columns == 4) 56.dp else 48.dp,
@@ -179,7 +193,13 @@ fun PreviewScreen(main: MainViewModel, nav: NavHostController, themeId: Long) {
                         .background((if (dark || onPhoto) Color.White else Color.Black).copy(alpha = if (dark || onPhoto) 0.18f else 0.08f)).padding(vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                 ) {
-                    dock.forEach { app -> IconImage(IconSrc.of(byKey[app.componentKey], app), 52.dp) }
+                    dock.forEach { app ->
+                        IconImage(
+                            IconSrc.of(byKey[app.componentKey], app), 52.dp,
+                            modifier = Modifier.clip(RoundedCornerShape(14.dp))
+                                .clickable { nav.navigate(Routes.picker(themeId, listOf(app.componentKey))) },
+                        )
+                    }
                 }
             }
         }

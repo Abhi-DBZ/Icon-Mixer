@@ -10,8 +10,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -156,20 +160,31 @@ fun EditorScreen(main: MainViewModel, nav: NavHostController, themeId: Long, ini
             )
         },
         bottomBar = {
-            if (selecting) BottomAppBar {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { nav.navigate(Routes.picker(themeId, sel)) }) { Text("Pick one icon") }
-                    TextButton(onClick = { packChooser = PackAction.SELECTED }) { Text("From pack…") }
-                    if (rows.any { it.app.componentKey in sel && it.mapping?.isGuess == true }) TextButton(onClick = vm::accept) { Text("Keep") }
-                    TextButton(onClick = {
-                        scope.launch {
-                            val p = stylePackFor(main, themeId)
-                            if (p != null) vm.generate(p) else main.say("No icon pack to take a style from")
+            if (selecting) {
+                var selMenu by remember { mutableStateOf(false) }
+                BottomAppBar {
+                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        TextButton(onClick = { nav.navigate(Routes.picker(themeId, sel)) }) { Text("Pick icon") }
+                        TextButton(onClick = { packChooser = PackAction.SELECTED }) { Text("From pack…") }
+                        if (rows.any { it.app.componentKey in sel && it.mapping?.isGuess == true }) {
+                            TextButton(onClick = vm::accept) { Text("Keep") }
                         }
-                    }) { Text("Generate") }
-                    TextButton(onClick = vm::keepOriginal) { Text("Keep original") }
-                    TextButton(onClick = vm::reset) { Text("Reset") }
-                    TextButton(onClick = vm::clearIcons) { Text("Remove") }
+                        TextButton(onClick = vm::keepOriginal) { Text("Original") }
+                    }
+                    Box {
+                        IconButton(onClick = { selMenu = true }) { Icon(Icons.Outlined.MoreVert, "More bulk actions") }
+                        DropdownMenu(selMenu, { selMenu = false }) {
+                            DropdownMenuItem(text = { Text("Generate in pack style") }, onClick = {
+                                selMenu = false
+                                scope.launch {
+                                    val p = stylePackFor(main, themeId)
+                                    if (p != null) vm.generate(p) else main.say("No icon pack to take a style from")
+                                }
+                            })
+                            DropdownMenuItem(text = { Text("Reset to base pack") }, onClick = { selMenu = false; vm.reset() })
+                            DropdownMenuItem(text = { Text("Remove icons") }, onClick = { selMenu = false; vm.clearIcons() })
+                        }
+                    }
                 }
             }
         },
@@ -203,14 +218,15 @@ fun EditorScreen(main: MainViewModel, nav: NavHostController, themeId: Long, ini
                 } else Text("Nothing here", Modifier.fillMaxWidth().padding(32.dp), textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            val bottomPad = 24.dp + if (selecting) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
             val open: (String) -> Unit = { key -> if (selecting) vm.toggle(key) else nav.navigate(Routes.picker(themeId, listOf(key))) }
             if (listView) {
-                LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
+                LazyColumn(contentPadding = PaddingValues(bottom = bottomPad)) {
                     items(rows, key = { it.app.componentKey }) { r -> EditorListRow(r, r.app.componentKey in sel, { open(r.app.componentKey) }, { vm.toggle(r.app.componentKey) }) }
                 }
             } else LazyVerticalGrid(
                 columns = GridCells.Adaptive(84.dp),
-                contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 24.dp),
+                contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = bottomPad),
             ) {
                 items(rows, key = { it.app.componentKey }) { r -> EditorGridCell(r, r.app.componentKey in sel, { open(r.app.componentKey) }, { vm.toggle(r.app.componentKey) }) }
             }
@@ -298,24 +314,34 @@ private fun statusOf(r: AppRow) = when {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EditorGridCell(r: AppRow, picked: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+    val cellBg = if (picked) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface
+    val badgeStatus = statusOf(r).takeUnless { it == "auto" }
     Column(
         Modifier.padding(4.dp).clip(RoundedCornerShape(16.dp))
-            .background(if (picked) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface)
+            .background(cellBg)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(vertical = 10.dp, horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box {
             if (r.mapping == null) MissingSlot(52.dp) else IconImage(IconSrc.of(r.mapping, r.app), 52.dp)
-            // original icon as a small badge (unshaped)
-            IconImage(IconSrc.original(r.app), 20.dp, Modifier.align(Alignment.BottomEnd), shape = IconShape.DEFAULT)
+            // Original icon as a small badge with a surface halo so it separates cleanly.
+            Box(
+                Modifier.align(Alignment.BottomEnd).offset(x = 2.dp, y = 2.dp)
+                    .size(22.dp).clip(CircleShape).background(cellBg).padding(1.5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                IconImage(IconSrc.original(r.app), 19.dp, shape = IconShape.DEFAULT)
+            }
             if (picked) SelectedTick(Modifier.align(Alignment.TopStart))
         }
         Gap(h = 6.dp)
         Text(r.app.label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center)
-        Text(statusOf(r), style = MaterialTheme.typography.labelSmall,
-            color = if (r.mapping == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+        if (badgeStatus != null) {
+            Text(badgeStatus, style = MaterialTheme.typography.labelSmall,
+                color = if (r.mapping == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 

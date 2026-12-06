@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -68,6 +69,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -109,7 +111,8 @@ fun ExportScreen(nav: NavHostController, themeId: Long) {
         },
     ) { pad ->
         Column(
-            Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp),
+            Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).navigationBarsPadding()
+                .padding(horizontal = 16.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             val isInstalled = vm.isInstalled(t)
@@ -120,6 +123,12 @@ fun ExportScreen(nav: NavHostController, themeId: Long) {
             )
 
             // ---- APK
+            val installOrRequest: (java.io.File) -> Unit = { apk ->
+                if (!ctx.packageManager.canRequestPackageInstalls()) {
+                    ctx.startActivity(Intent(AndroidSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${ctx.packageName}")))
+                } else vm.install(apk)
+            }
             ElevatedCard(Modifier.fillMaxWidth(), colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -136,18 +145,16 @@ fun ExportScreen(nav: NavHostController, themeId: Long) {
                         else "Install it, then pick “${t.name}” in your launcher's icon settings.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Button(onClick = vm::buildApk, enabled = !working, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (ready != null) "Build again" else "Build icon pack")
+                    Button(
+                        onClick = { vm.buildApk(onReady = installOrRequest) },
+                        enabled = !working,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (ready != null) "Rebuild & install" else "Build & install")
                     }
                     if (ready != null) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(onClick = {
-                                if (!ctx.packageManager.canRequestPackageInstalls()) {
-                                    ctx.startActivity(Intent(AndroidSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                        Uri.parse("package:${ctx.packageName}")))
-                                    // the user allows it, comes back and taps Install again
-                                } else vm.install(ready)
-                            }, modifier = Modifier.weight(1f)) { Text("Install") }
+                            FilledTonalButton(onClick = { installOrRequest(ready) }, modifier = Modifier.weight(1f)) { Text("Install") }
                             OutlinedButton(onClick = { saveApk.launch(vm.fileName(t) + ".apk") }) { Text("Save") }
                             OutlinedButton(onClick = {
                                 val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", ready)
@@ -226,17 +233,21 @@ fun ExportScreen(nav: NavHostController, themeId: Long) {
                         val all by vm.settings.shapeAllIcons.collectAsState()
                         SwitchRow("Shape every icon", "Also icons that aren't adaptive", all) { vm.settings.setShapeAllIcons(it) }
                     }
+                    val live by vm.settings.liveColours.collectAsState()
+                    val recolourLive = live && android.os.Build.VERSION.SDK_INT >= 31
+                    if (t.iconShape != "DEFAULT" && !recolourLive) {
+                        IconColourPreview(t.id, IconShape.of(t.iconShape), t.iconScale, colour = null, recolour = false)
+                    }
                     OptionLabel("Icon size")
                     SizePicker(t.id, IconShape.of(t.iconShape), size) { vm.settings.setExportSize(it) }
                     Gap(h = 4.dp)
-                    val live by vm.settings.liveColours.collectAsState()
                     SwitchRow(
                         "Live Material You colours",
                         if (t.iconShape != "DEFAULT") "Experimental · follow your wallpaper, in your shape"
                         else "Experimental · icons follow your wallpaper colours",
                         live,
                     ) { vm.settings.setLiveColours(it) }
-                    if (live && android.os.Build.VERSION.SDK_INT >= 31) {
+                    if (recolourLive) {
                         OptionLabel("Icon colours \u00b7 Material You icons")
                         ColourPicker(wallpaper = t.iconColour == null, seed = t.iconColour ?: 0, swatch = 34, oneRow = true,
                             onWallpaper = { vm.setIconColour(null) }, onColour = { vm.setIconColour(it) })
@@ -246,7 +257,7 @@ fun ExportScreen(nav: NavHostController, themeId: Long) {
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp),
                         )
-                        IconColourPreview(t.id, IconShape.of(t.iconShape), t.iconScale, t.iconColour)
+                        IconColourPreview(t.id, IconShape.of(t.iconShape), t.iconScale, t.iconColour, recolour = true)
                     }
                     SwitchRow("Include the whole base pack", "Themes apps you install later · bigger file", whole) {
                         vm.settings.setIncludeWholePack(it)
@@ -334,12 +345,12 @@ private fun SizePicker(themeId: Long, shape: IconShape, selected: Int, onPick: (
     }
 }
 
-/** A few of the theme's pack icons in light and dark mode, in the chosen icon colour. */
+/** A few of the theme's pack icons in light and dark mode, in the chosen shape and colour. */
 @Composable
-private fun IconColourPreview(themeId: Long, shape: IconShape, fgScale: Float, colour: Int?) {
+private fun IconColourPreview(themeId: Long, shape: IconShape, fgScale: Float, colour: Int?, recolour: Boolean = true) {
     val a = LocalContext.current.app
     val px = with(androidx.compose.ui.platform.LocalDensity.current) { 40.dp.roundToPx() }
-    val rows by androidx.compose.runtime.produceState<List<List<androidx.compose.ui.graphics.ImageBitmap>>?>(null, themeId, shape, fgScale, colour) {
+    val rows by androidx.compose.runtime.produceState<List<List<androidx.compose.ui.graphics.ImageBitmap>>?>(null, themeId, shape, fgScale, colour, recolour) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             val apps = a.db.apps().all().associateBy { it.componentKey }
             val srcs = a.db.mappings().forTheme(themeId)
@@ -347,12 +358,12 @@ private fun IconColourPreview(themeId: Long, shape: IconShape, fgScale: Float, c
                 .sortedBy { apps[it.componentKey]?.label?.lowercase() ?: "~" }
                 .mapNotNull { com.iconforge.app.core.IconSrc.of(it, apps[it.componentKey]) }
                 .distinctBy { it.key }.take(6)
-            val from = com.iconforge.app.export.IconPalette.current(a)
-            val to = colour?.let { com.iconforge.app.export.IconPalette.forSeed(it) }
+            val from = if (recolour) com.iconforge.app.export.IconPalette.current(a) else null
+            val to = if (recolour) colour?.let { com.iconforge.app.export.IconPalette.forSeed(it) } else null
             listOf(false, true).map { night ->
                 srcs.mapNotNull { s ->
                     a.icons.renderForExport(s, px, shape, night = night, fgScale = fgScale)
-                        ?.let { b -> if (to != null) com.iconforge.app.export.IconPalette.recolour(b, from, to) else b }
+                        ?.let { b -> if (from != null && to != null) com.iconforge.app.export.IconPalette.recolour(b, from, to) else b }
                         ?.asImageBitmap()
                 }
             }
@@ -486,7 +497,7 @@ private fun Swatch(
     ) { content() }
 }
 
-/** The icon shapes as small drawings in one row; the chosen one is named underneath. */
+/** The icon shapes as small drawings in one row, each labelled underneath. */
 @Composable
 private fun ShapeSelector(current: IconShape, onPick: (IconShape) -> Unit) {
     val cs = MaterialTheme.colorScheme
@@ -497,28 +508,35 @@ private fun ShapeSelector(current: IconShape, onPick: (IconShape) -> Unit) {
     ) {
         IconShape.entries.forEach { shape ->
             val on = shape == current
-            androidx.compose.foundation.layout.Box(
-                Modifier.size(46.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+            val tileShape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp)
+            Column(
+                Modifier.width(62.dp).clip(tileShape)
                     .background(if (on) cs.primaryContainer else androidx.compose.ui.graphics.Color.Transparent)
-                    .border(if (on) 2.dp else 1.dp, if (on) cs.primary else cs.outlineVariant, androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+                    .border(if (on) 2.dp else 1.dp, if (on) cs.primary else cs.outlineVariant, tileShape)
                     .clickable(onClickLabel = shape.label) { onPick(shape) }
-                    .semantics { contentDescription = shape.label },
-                contentAlignment = Alignment.Center,
+                    .semantics { contentDescription = shape.label }
+                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                if (shape == IconShape.DEFAULT) {
-                    Icon(Icons.Outlined.AutoAwesome, null, tint = if (on) cs.onPrimaryContainer else cs.onSurfaceVariant)
-                } else {
-                    val fill = if (on) cs.primary else cs.onSurfaceVariant
-                    androidx.compose.foundation.Canvas(Modifier.size(24.dp)) {
-                        drawPath(shape.path(size.minDimension).asComposePath(), fill)
+                Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
+                    if (shape == IconShape.DEFAULT) {
+                        Icon(Icons.Outlined.AutoAwesome, null, tint = if (on) cs.onPrimaryContainer else cs.onSurfaceVariant)
+                    } else {
+                        val fill = if (on) cs.primary else cs.onSurfaceVariant
+                        androidx.compose.foundation.Canvas(Modifier.size(22.dp)) {
+                            drawPath(shape.path(size.minDimension).asComposePath(), fill)
+                        }
                     }
                 }
+                Gap(h = 4.dp)
+                Text(
+                    if (shape == IconShape.DEFAULT) "Default" else shape.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (on) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
-    Text(
-        if (current == IconShape.DEFAULT) "Launcher default" else current.label,
-        style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
-        modifier = Modifier.padding(start = 16.dp, top = 4.dp),
-    )
 }

@@ -53,6 +53,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -96,7 +97,12 @@ fun SettingsScreen(vm: MainViewModel) {
                 item(Icons.Outlined.DarkMode, "Theme", null, value = modeName) { themeDialog = true }
                 item(Icons.Outlined.Palette, "Colour", if (wallpaperColours) "From your wallpaper" else colourName(seed),
                     trailing = { ColourDot(if (wallpaperColours) MaterialTheme.colorScheme.primary else Color(seed)); Chevron() }) { colourDialog = true }
-                toggle(Icons.Outlined.Contrast, "Pure black dark theme", "True black backgrounds for AMOLED screens", black) { s.setPureBlack(it) }
+                val inLight = mode == Settings.MODE_LIGHT
+                toggle(
+                    Icons.Outlined.Contrast, "Pure black dark theme",
+                    if (inLight) "Applies when dark theme is active" else "True black backgrounds for AMOLED screens",
+                    black, enabled = !inLight,
+                ) { s.setPureBlack(it) }
             }
             Group("Icon packs") {
                 item(Icons.Outlined.Sync, "Rescan apps and icon packs", "Find newly installed packs and apps") { vm.refresh() }
@@ -130,7 +136,7 @@ fun SettingsScreen(vm: MainViewModel) {
                 LinearProgressIndicator(progress = { it.progress }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
             }
             Group("About") {
-                item(Icons.Outlined.Info, "Icon Mixer", "Version $version") {}
+                item(Icons.Outlined.Info, "Icon Mixer", "Version $version", trailing = {}) {}
                 item(Icons.Outlined.School, "Show the intro again", "Three short pages on how Icon Mixer works") { s.setTourDone(false) }
                 item(Icons.Outlined.Code, "Source code", "github.com/${Updater.REPO}",
                     trailing = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) }) {
@@ -196,8 +202,10 @@ private class GroupScope {
         }
     }
 
-    fun toggle(icon: ImageVector, title: String, hint: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-        rows += { shape -> SettingRow(icon, title, hint, shape, { onChange(!checked) }) { Switch(checked, onChange) } }
+    fun toggle(icon: ImageVector, title: String, hint: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+        rows += { shape -> SettingRow(icon, title, hint, shape, enabled = enabled, onClick = { onChange(!checked) }) {
+            Switch(checked, onChange, enabled = enabled)
+        } }
     }
 }
 
@@ -220,13 +228,15 @@ private fun Group(title: String, build: GroupScope.() -> Unit) {
 
 @Composable
 private fun SettingRow(
-    icon: ImageVector, title: String, hint: String?, shape: RoundedCornerShape, onClick: () -> Unit,
+    icon: ImageVector, title: String, hint: String?, shape: RoundedCornerShape, enabled: Boolean = true, onClick: () -> Unit,
     trailing: @Composable () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     Surface(shape = shape, color = cs.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
         Row(
-            Modifier.clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
+            Modifier.clickable(enabled = enabled, onClick = onClick)
+                .alpha(if (enabled) 1f else 0.45f)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.size(40.dp).background(cs.secondaryContainer, CircleShape), contentAlignment = Alignment.Center) {

@@ -27,9 +27,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -142,7 +145,12 @@ fun PickerScreen(main: MainViewModel, nav: NavHostController, themeId: Long, key
     ) { pad ->
         val gridState = rememberLazyGridState()
         var searchFocused by remember { mutableStateOf(false) }
-        // While searching, the header collapses so results sit right under the search box.
+        val scrolled by remember {
+            androidx.compose.runtime.derivedStateOf {
+                gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 24
+            }
+        }
+        // While searching or browsing down the list, the action row collapses to free grid space.
         val searching = searchFocused || query.isNotBlank()
         LaunchedEffect(query, selected) { if (gridState.firstVisibleItemIndex > 0) gridState.scrollToItem(0) }
 
@@ -150,7 +158,7 @@ fun PickerScreen(main: MainViewModel, nav: NavHostController, themeId: Long, key
       CompositionLocalProvider(LocalIconShape provides shape, LocalIconScale provides fgScale) {
         Column(Modifier.fillMaxSize().padding(pad).imePadding()) {
             // One row of actions (icon + short label) instead of chips that wrap onto several lines.
-            AnimatedVisibility(visible = !searching) {
+            AnimatedVisibility(visible = !searching && !scrolled) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                     PickerAction(Icons.Outlined.AutoFixHigh, "Generate", enabled = packs.isNotEmpty()) { vm.generate(done) }
                     PickerAction(Icons.Outlined.Tune, "Adjust", enabled = mapping != null) { adjusting = true }
@@ -198,12 +206,13 @@ fun PickerScreen(main: MainViewModel, nav: NavHostController, themeId: Long, key
             }
 
             var boxHeight by remember { mutableStateOf(0) }
+            val bottomPad = 24.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
             Box(Modifier.weight(1f).fillMaxWidth().onSizeChanged { boxHeight = it.height }) {
                 LazyVerticalGrid(
                     state = gridState,
-                    columns = GridCells.Adaptive(68.dp),
+                    columns = GridCells.Adaptive(76.dp),
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 12.dp, end = if (sections.size > 1) 30.dp else 12.dp, bottom = 24.dp),
+                    contentPadding = PaddingValues(start = 12.dp, end = if (sections.size > 1) 30.dp else 12.dp, bottom = bottomPad),
                 ) {
                     // Icons other packs have for exactly this app
                     if (showExact) {
@@ -224,7 +233,12 @@ fun PickerScreen(main: MainViewModel, nav: NavHostController, themeId: Long, key
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             SectionTitle(if (query.isBlank()) "All icons · ${icons.size}" else "${icons.size} results")
                         }
-                        if (sections.isEmpty()) {
+                        if (icons.isEmpty()) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                Text("No matching icons", Modifier.fillMaxWidth().padding(32.dp), textAlign = TextAlign.Center,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        } else if (sections.isEmpty()) {
                             items(icons, key = { "a:$pack:$it" }) { d ->
                                 IconCell(IconSrc.Pack(pack, d), com.iconforge.app.core.IconNames.pretty(d)) { preview = Candidate(pack, packLabel, d) }
                             }
@@ -300,7 +314,7 @@ fun PickerScreen(main: MainViewModel, nav: NavHostController, themeId: Long, key
     val m = mapping
     if (adjusting && m != null && app != null) {
         val baseSrc = IconSrc.of(m.copy(scale = 1f, bgColor = null), app)
-        AdjustSheet(baseSrc, m.scale, m.bgColor, shape, onDismiss = { adjusting = false }) { sc, bg ->
+        AdjustSheet(baseSrc, m.scale, m.bgColor, shape, app.label, neighbours, onDismiss = { adjusting = false }) { sc, bg ->
             vm.setAdjust(sc, bg); adjusting = false
         }
     }
@@ -369,7 +383,10 @@ private fun IconCell(src: IconSrc, label: String, onClick: () -> Unit) {
 /** Resize an icon and/or put it on a coloured plate (to blend icons from different packs). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AdjustSheet(base: IconSrc?, scale0: Float, bg0: Int?, shape: IconShape, onDismiss: () -> Unit, onApply: (Float, Int?) -> Unit) {
+private fun AdjustSheet(
+    base: IconSrc?, scale0: Float, bg0: Int?, shape: IconShape, appLabel: String,
+    neighbours: List<com.iconforge.app.data.MappingEntity>, onDismiss: () -> Unit, onApply: (Float, Int?) -> Unit,
+) {
     var scale by remember { mutableStateOf(scale0) }
     var bg by remember { mutableStateOf(bg0) }
     val cs = MaterialTheme.colorScheme
@@ -381,13 +398,24 @@ private fun AdjustSheet(base: IconSrc?, scale0: Float, bg0: Int?, shape: IconSha
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).navigationBarsPadding()) {
+            val adjusted = base?.let { IconSrc.Adjusted(it, scale, bg) }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconImage(base?.let { IconSrc.Adjusted(it, scale, bg) }, 80.dp, shape = shape)
+                IconImage(adjusted, 72.dp, shape = shape)
                 Gap(w = 16.dp)
                 Column(Modifier.weight(1f)) {
                     Text("Adjust icon", style = MaterialTheme.typography.titleMedium)
                     Text("Make icons from different packs look alike.", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            if (neighbours.isNotEmpty() && adjusted != null) {
+                Gap(h = 10.dp)
+                Surface(shape = RoundedCornerShape(18.dp), color = cs.surfaceContainerHighest, modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        neighbours.take(2).forEach { n -> HomeIcon(IconSrc.of(n, null), "") }
+                        HomeIcon(adjusted, appLabel)
+                        neighbours.drop(2).forEach { n -> HomeIcon(IconSrc.of(n, null), "") }
+                    }
                 }
             }
             Gap(h = 12.dp)

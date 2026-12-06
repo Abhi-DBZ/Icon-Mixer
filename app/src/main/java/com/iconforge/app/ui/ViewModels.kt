@@ -418,10 +418,15 @@ class ExportViewModel(application: Application, val themeId: Long) : AndroidView
 
     private fun progress(p: Float, t: String) { state.value = State.Working(p, t) }
 
-    fun buildApk() = viewModelScope.launch {
+    fun buildApk(onReady: ((File) -> Unit)? = null) = viewModelScope.launch {
         progress(0f, "Starting")
-        state.value = try { State.ApkReady(a.exporter.buildApk(themeId, ::progress)) }
-        catch (e: Exception) { State.Failed("Export failed: ${e.message ?: e.javaClass.simpleName}") }
+        state.value = try {
+            val file = a.exporter.buildApk(themeId, ::progress)
+            onReady?.invoke(file)
+            State.ApkReady(file)
+        } catch (e: Exception) {
+            State.Failed("Export failed: ${e.message ?: e.javaClass.simpleName}")
+        }
     }
 
     fun exportZip(uri: Uri) = viewModelScope.launch {

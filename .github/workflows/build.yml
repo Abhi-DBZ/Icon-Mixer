@@ -1,10 +1,22 @@
-name: Build
+name: Build & Release
 
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      create_release:
+        description: 'Create GitHub Release (requires keystore secrets)'
+        type: boolean
+        default: true
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -22,12 +34,49 @@ jobs:
       - name: Android SDK platform 37
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" > /dev/null || true
 
+      - name: Prepare signing keystore if configured
+        id: sign
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEY_PROPS: ${{ secrets.ANDROID_KEY_PROPERTIES }}
+        run: |
+          VERSION=$(grep 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/' | tr -d '[:space:]')
+          TAG="v${VERSION}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+
+          SHOULD_RELEASE=false
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ "${{ inputs.create_release }}" = "true" ]; then
+              SHOULD_RELEASE=true
+            fi
+          elif [ "${{ github.event_name }}" = "push" ]; then
+            TAG_EXISTS=$(git ls-remote --tags origin "refs/tags/${TAG}" | wc -l | tr -d '[:space:]')
+            if [ "$TAG_EXISTS" = "0" ] && ! gh release view "$TAG" >/dev/null 2>&1; then
+              SHOULD_RELEASE=true
+            fi
+          fi
+
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEY_PROPS" ]; then
+            mkdir -p keystore
+            printf '%s' "$KEYSTORE_B64" | base64 -d > keystore/iconforge.keystore
+            printf '%s\n' "$KEY_PROPS" > keystore/key.properties
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "release=$SHOULD_RELEASE" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            if [ "$SHOULD_RELEASE" = "true" ]; then
+              echo "::notice::ANDROID_KEYSTORE_BASE64 and ANDROID_KEY_PROPERTIES secrets are not set — building debug-signed artifact only."
+            fi
+          fi
+
       - name: Test and build
         run: |
           chmod +x gradlew
           ./gradlew :app:testDebugUnitTest :app:assembleRelease --stacktrace
 
-      # Debug-signed: for trying a change. Releases are signed with the project key and attached by hand.
       - uses: actions/upload-artifact@v4
         with:
           name: IconMixer-apk
@@ -38,3 +87,17 @@ jobs:
         with:
           name: test-reports
           path: app/build/reports/tests/
+
+      - name: Publish GitHub Release for in-app updates
+        if: steps.sign.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          cp "$APK" "IconMixer-${TAG}.apk"
+          NOTES=$(git log -1 --pretty=%B)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "IconMixer-${TAG}.apk" --clobber
+          else
+            gh release create "$TAG" "IconMixer-${TAG}.apk" --target "${{ github.sha }}" --title "$TAG" --notes "$NOTES"
+          fi
