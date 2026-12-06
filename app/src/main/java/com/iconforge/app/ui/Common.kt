@@ -153,11 +153,23 @@ fun CoverageRing(coverage: Coverage, size: Dp = 92.dp) {
         CircularProgressIndicator(
             progress = { coverage.fraction },
             modifier = Modifier.size(size),
-            strokeWidth = if (size < 72.dp) 6.dp else 9.dp,
+            strokeWidth = when {
+                size <= 54.dp -> 5.dp
+                size < 72.dp -> 6.dp
+                else -> 9.dp
+            },
             strokeCap = StrokeCap.Round,
             trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
         )
-        Text("${coverage.percent}%", style = if (size < 72.dp) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+        Text(
+            "${coverage.percent}%",
+            style = when {
+                size <= 54.dp -> MaterialTheme.typography.labelLarge
+                size < 72.dp -> MaterialTheme.typography.titleSmall
+                else -> MaterialTheme.typography.titleLarge
+            },
+            fontWeight = FontWeight.SemiBold,
+        )
     }
 }
 

@@ -199,6 +199,7 @@ private fun Root(launchIntent: Intent?, consumed: () -> Unit) {
             }
         }
     }
+    com.iconforge.app.ui.UpdateSheet(vm)
 }
 
 fun NavHostController.switchTab(route: String) = navigate(route) {

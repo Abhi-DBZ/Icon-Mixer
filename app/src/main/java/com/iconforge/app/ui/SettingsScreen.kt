@@ -125,7 +125,7 @@ fun SettingsScreen(vm: MainViewModel) {
                 item(Icons.Outlined.SystemUpdate, if (available != null) "Install update" else "Check for updates", status,
                     value = if (available != null) "Update" else null) {
                     when (val u = update) {
-                        is MainViewModel.Update.Available -> vm.installUpdate(u.release)
+                        is MainViewModel.Update.Available -> vm.openUpdateSheet()
                         is MainViewModel.Update.Checking, is MainViewModel.Update.Downloading -> {}
                         else -> vm.checkForUpdate(manual = true)
                     }

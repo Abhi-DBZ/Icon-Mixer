@@ -95,9 +95,16 @@ jobs:
         run: |
           APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
           cp "$APK" "IconMixer-${TAG}.apk"
-          NOTES=$(git log -1 --pretty=%B)
+          awk -v tag="${TAG}" '
+            $0 == "## " tag { found=1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes.md || true
+          if [ ! -s release-notes.md ]; then
+            git log -1 --pretty=%B > release-notes.md
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "IconMixer-${TAG}.apk" --clobber
           else
-            gh release create "$TAG" "IconMixer-${TAG}.apk" --target "${{ github.sha }}" --title "$TAG" --notes "$NOTES"
+            gh release create "$TAG" "IconMixer-${TAG}.apk" --target "${{ github.sha }}" --title "$TAG" --notes-file release-notes.md
           fi

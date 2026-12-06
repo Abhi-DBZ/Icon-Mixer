@@ -9,18 +9,25 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -32,6 +39,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.NewReleases
 import androidx.compose.material.icons.outlined.Palette
@@ -58,13 +66,16 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
@@ -74,9 +85,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import com.iconforge.app.Routes
@@ -85,6 +99,7 @@ import com.iconforge.app.core.IconShape
 import com.iconforge.app.core.IconSrc
 import com.iconforge.app.data.IconPackEntity
 import com.iconforge.app.data.ThemeEntity
+import com.iconforge.app.export.PackExporter
 import com.iconforge.app.switchTab
 import java.text.DateFormat
 import java.util.Date
@@ -142,6 +157,7 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
             val upd = update
             if (upd is MainViewModel.Update.Available || upd is MainViewModel.Update.Downloading) item {
                 androidx.compose.material3.Card(
+                    onClick = { vm.openUpdateSheet() },
                     colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 ) {
@@ -152,17 +168,17 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
                             if (upd is MainViewModel.Update.Available) {
                                 Text("Icon Mixer ${upd.release.version} is available", style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer)
-                                Text("Your themes and packs stay as they are", style = MaterialTheme.typography.bodySmall,
+                                Text("Tap to see what's new and update", style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer)
                             } else if (upd is MainViewModel.Update.Downloading) {
-                                Text("Downloading update…", style = MaterialTheme.typography.titleSmall,
+                                Text("Downloading update… ${(upd.progress * 100).toInt()}%", style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer)
                                 LinearProgressIndicator(progress = { upd.progress }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
                             }
                         }
                         if (upd is MainViewModel.Update.Available) {
                             Gap(w = 8.dp)
-                            Button(onClick = { vm.installUpdate(upd.release) }) { Text("Update") }
+                            Button(onClick = { vm.openUpdateSheet() }) { Text("Update") }
                         }
                     }
                 }
@@ -289,6 +305,7 @@ private fun ThemeMenuButton(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ActiveThemeCard(
     t: ThemeEntity, coverage: Coverage, packs: List<IconPackEntity>, reviewCount: Int, previewIcons: List<IconSrc>,
@@ -296,28 +313,36 @@ private fun ActiveThemeCard(
     onRename: () -> Unit, onDuplicate: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit,
 ) {
     val base = packs.firstOrNull { it.packageName == t.basePack }
-    // Raised card on a light surface: tinted buttons stay visible in light mode too.
+    val cs = MaterialTheme.colorScheme
+    val needsExport = t.exportCount > 0 && t.updatedAt > t.lastExportedAt
+    // Compact hero card: 2-line summary, inline status pills, and 1-tap primary actions.
     Card(
         onClick = { nav.navigate(Routes.editor(t.id)) },
-        shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerHigh),
+        border = androidx.compose.foundation.BorderStroke(1.dp, cs.outlineVariant),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
     ) {
-        Column(Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 16.dp)) {
+        Column(Modifier.padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(t.name, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        (base?.let { "${it.label} · " } ?: "") + "${coverage.themed}/${coverage.total} apps",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        buildAnnotatedString {
+                            base?.let { append("${it.label} · ") }
+                            append("${coverage.themed}/${coverage.total} apps · ")
+                            withStyle(SpanStyle(color = if (coverage.missing > 0) cs.error else cs.primary, fontWeight = FontWeight.Medium)) {
+                                append(if (coverage.missing > 0) "${coverage.missing} missing" else "all themed")
+                            }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    if (coverage.missing > 0) Text("${coverage.missing} missing · tap card to edit all", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error)
-                    else Text("All apps themed", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 }
-                CoverageRing(coverage, size = 60.dp)
+                Gap(w = 8.dp)
+                CoverageRing(coverage, size = 50.dp)
                 ThemeMenuButton(
                     onEdit = { nav.navigate(Routes.editor(t.id)) },
                     onRename = onRename,
@@ -330,33 +355,42 @@ private fun ActiveThemeCard(
             }
             if (previewIcons.isNotEmpty()) {
                 CompositionLocalProvider(LocalIconShape provides IconShape.of(t.iconShape), LocalIconScale provides t.iconScale) {
-                    Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        previewIcons.forEach { IconImage(it, 32.dp) }
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp, end = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        previewIcons.forEach { IconImage(it, 28.dp) }
                     }
                 }
             }
-            if (t.exportCount > 0 && t.updatedAt > t.lastExportedAt) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
-                    Icon(Icons.Outlined.Sync, null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(16.dp))
-                    Gap(w = 6.dp)
-                    Text("Changed since last export", style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.tertiary, modifier = Modifier.weight(1f))
-                    if (vm.isPackInstalled(t)) TextButton(onClick = { vm.updatePackNow(t.id) }) { Text("Update now") }
+            if (needsExport || reviewCount > 0) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp, end = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (needsExport) {
+                        val installed = vm.isPackInstalled(t)
+                        StatusPill(
+                            icon = Icons.Outlined.Sync,
+                            text = if (installed) "Update pack" else "Re-export needed",
+                            bg = cs.tertiaryContainer,
+                            fg = cs.onTertiaryContainer,
+                            onClick = { if (installed) vm.updatePackNow(t.id) else nav.navigate(Routes.export(t.id)) },
+                        )
+                    }
+                    if (reviewCount > 0) {
+                        StatusPill(
+                            icon = Icons.Outlined.AutoFixHigh,
+                            text = "$reviewCount to review",
+                            bg = cs.secondaryContainer,
+                            fg = cs.onSecondaryContainer,
+                            onClick = { nav.navigate(Routes.editor(t.id, "REVIEW")) },
+                        )
+                    }
                 }
             }
-            if (reviewCount > 0) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.AutoFixHigh, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                    Gap(w = 6.dp)
-                    Text("$reviewCount auto-filled icons to review", style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { nav.navigate(Routes.editor(t.id, "REVIEW")) }) { Text("Review") }
-                }
-            }
-            Gap(h = 12.dp)
-            val compact = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
-            val h = Modifier.height(36.dp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Gap(h = 10.dp)
+            val compact = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+            val h = Modifier.height(34.dp)
+            Row(Modifier.padding(end = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (coverage.missing > 0) {
                     Button(onClick = onAutoFill, modifier = h.weight(1.2f), contentPadding = compact) {
                         Icon(Icons.Outlined.AutoFixHigh, null, Modifier.size(16.dp)); Gap(w = 4.dp); Text("Auto-fill", maxLines = 1)
@@ -380,6 +414,20 @@ private fun ActiveThemeCard(
 }
 
 @Composable
+private fun StatusPill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector, text: String,
+    bg: androidx.compose.ui.graphics.Color, fg: androidx.compose.ui.graphics.Color, onClick: () -> Unit,
+) {
+    Surface(onClick = onClick, shape = CircleShape, color = bg) {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, tint = fg, modifier = Modifier.size(14.dp))
+            Gap(w = 5.dp)
+            Text(text, style = MaterialTheme.typography.labelMedium, color = fg, maxLines = 1)
+        }
+    }
+}
+
+@Composable
 private fun ThemeRow(
     theme: ThemeEntity, active: Boolean, onClick: () -> Unit, onEdit: () -> Unit, onRename: () -> Unit,
     onDuplicate: () -> Unit, onExport: () -> Unit, onDelete: () -> Unit, onPreview: () -> Unit, onShare: () -> Unit,
@@ -391,14 +439,14 @@ private fun ThemeRow(
         java.text.SimpleDateFormat(if (now == then) "d MMM" else "d MMM yyyy", java.util.Locale.getDefault()).format(Date(theme.updatedAt))
     }
     val cs = MaterialTheme.colorScheme
-    val rowShape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
+    val rowShape = RoundedCornerShape(16.dp)
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp)
             .clip(rowShape)
             .background(if (active) cs.secondaryContainer else cs.surfaceContainerLow)
             .border(if (active) 1.5.dp else 1.dp, if (active) cs.primary else cs.outlineVariant, rowShape)
             .clickable(onClick = onClick)
-            .padding(start = 4.dp, end = 0.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = 4.dp, end = 0.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RadioButton(selected = active, onClick = onClick)
@@ -420,53 +468,102 @@ private fun ThemeRow(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NewThemeDialog(packs: List<IconPackEntity>, preselect: String? = null, onDismiss: () -> Unit, onCreate: (String, String?) -> Unit) {
     var pack by remember { mutableStateOf(preselect ?: packs.maxByOrNull { it.mappedComponents }?.packageName) }
     var name by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("New theme") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                OutlinedTextField(
-                    value = name, onValueChange = { name = it }, singleLine = true,
-                    label = { Text("Name") },
-                    placeholder = { Text(packs.firstOrNull { it.packageName == pack }?.label ?: "My theme") },
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Gap(h = 12.dp)
-                Text("Start from icon pack", style = MaterialTheme.typography.labelLarge)
+    val cs = MaterialTheme.colorScheme
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp).navigationBarsPadding().padding(bottom = 16.dp),
+        ) {
+            Text("New theme", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text("Pick an icon pack to match your apps", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            Gap(h = 14.dp)
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                label = { Text("Theme name") },
+                placeholder = { Text(packs.firstOrNull { it.packageName == pack }?.label ?: "My theme") },
+                leadingIcon = { Icon(Icons.Outlined.Palette, null) },
+                trailingIcon = {
+                    if (name.isNotEmpty()) IconButton(onClick = { name = "" }) { Icon(Icons.Outlined.Close, "Clear") }
+                },
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Gap(h = 14.dp)
+            Text("Start from icon pack", style = MaterialTheme.typography.labelLarge, color = cs.primary)
+            Gap(h = 8.dp)
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 packs.forEach { p ->
-                    Row(
-                        Modifier.fillMaxWidth().selectable(selected = pack == p.packageName, onClick = { pack = p.packageName })
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    val on = pack == p.packageName
+                    val isExported = p.packageName.startsWith(PackExporter.PACK_PREFIX)
+                    Surface(
+                        onClick = { pack = p.packageName },
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (on) cs.secondaryContainer else cs.surfaceContainerLow,
+                        border = androidx.compose.foundation.BorderStroke(if (on) 1.5.dp else 1.dp, if (on) cs.primary else cs.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        RadioButton(selected = pack == p.packageName, onClick = { pack = p.packageName })
-                        Column {
-                            Text(p.label)
-                            Text("${p.totalIcons} icons", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(Modifier.padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            IconImage(IconSrc.App(p.packageName, ""), 40.dp)
+                            Gap(w = 12.dp)
+                            Column(Modifier.weight(1f)) {
+                                Text(p.label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    "${p.totalIcons} icons" + if (isExported) " · Exported pack" else "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            RadioButton(selected = on, onClick = { pack = p.packageName })
                         }
                     }
                 }
-                Row(
-                    Modifier.fillMaxWidth().selectable(selected = pack == null, onClick = { pack = null }).padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                val emptyOn = pack == null
+                Surface(
+                    onClick = { pack = null },
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (emptyOn) cs.secondaryContainer else cs.surfaceContainerLow,
+                    border = androidx.compose.foundation.BorderStroke(if (emptyOn) 1.5.dp else 1.dp, if (emptyOn) cs.primary else cs.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    RadioButton(selected = pack == null, onClick = { pack = null })
-                    Text("Empty (assign everything by hand)")
+                    Row(Modifier.padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(cs.surfaceContainerHighest),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Outlined.GridView, null, tint = cs.onSurfaceVariant)
+                        }
+                        Gap(w = 12.dp)
+                        Column(Modifier.weight(1f)) {
+                            Text("Empty theme", style = MaterialTheme.typography.titleSmall)
+                            Text("Assign every icon by hand", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        }
+                        RadioButton(selected = emptyOn, onClick = { pack = null })
+                    }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                onCreate(name.ifBlank { packs.firstOrNull { it.packageName == pack }?.label ?: "My theme" }, pack)
-            }) { Text("Create") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+            Gap(h = 16.dp)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("Cancel") }
+                Button(
+                    onClick = { onCreate(name.ifBlank { packs.firstOrNull { it.packageName == pack }?.label ?: "My theme" }, pack) },
+                    modifier = Modifier.weight(1.6f),
+                ) { Text("Create theme") }
+            }
+        }
+    }
 }
 
 @Composable

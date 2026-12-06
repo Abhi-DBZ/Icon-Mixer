@@ -82,24 +82,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         data object Checking : Update
         data object UpToDate : Update
         data class Available(val release: com.iconforge.app.core.Updater.Release) : Update
-        data class Downloading(val progress: Float) : Update
-        data class Failed(val message: String) : Update
+        data class Downloading(val release: com.iconforge.app.core.Updater.Release, val progress: Float) : Update
+        data class Failed(val message: String, val release: com.iconforge.app.core.Updater.Release? = null) : Update
     }
 
     private val _update = MutableStateFlow<Update>(Update.Idle)
     val update: StateFlow<Update> = _update
 
+    private val _showUpdateSheet = MutableStateFlow(false)
+    val showUpdateSheet: StateFlow<Boolean> = _showUpdateSheet
+    private var shownUpdateVersion: String? = null
+
     // Must come after _update: Kotlin runs initialisers top to bottom, and the check
     // starts immediately (it crashed 1.10 on first launch when this ran earlier).
     init { checkOnOpen() }
 
-    private val appVersion: String get() =
+    val appVersion: String get() =
         runCatching { a.packageManager.getPackageInfo(a.packageName, 0).versionName }.getOrNull() ?: "0"
+
+    fun openUpdateSheet() { _showUpdateSheet.value = true }
+    fun dismissUpdateSheet() { _showUpdateSheet.value = false }
 
     /**
      * On launch and whenever the app comes back to the screen: look for a new release, at
      * most every 30 minutes ([force]: now, e.g. from the update notification). A found update
-     * shows as a banner on Home until it's installed.
+     * pops the changelog sheet once per version and keeps a quiet banner on Home until installed.
      */
     fun checkOnOpen(force: Boolean = false) {
         if (!force && !a.settings.autoUpdateCheck.value) return
@@ -111,15 +118,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val before = _update.value
         // A background check keeps an "available" banner on screen instead of flickering.
         if (manual || before !is Update.Available) _update.value = Update.Checking
-        _update.value = try {
+        val next = try {
             val r = com.iconforge.app.core.Updater.latest()
             a.settings.lastUpdateCheck = System.currentTimeMillis()
-            if (r != null && com.iconforge.app.core.Updater.isNewer(r.version, appVersion)) Update.Available(r)
-            else Update.UpToDate
+            if (r != null && com.iconforge.app.core.Updater.isNewer(r.version, appVersion)) {
+                if (manual || shownUpdateVersion != r.version) {
+                    shownUpdateVersion = r.version
+                    _showUpdateSheet.value = true
+                }
+                Update.Available(r)
+            } else Update.UpToDate
         } catch (e: Exception) {
             if (manual) Update.Failed("Couldn't reach GitHub: ${e.message ?: "no connection"}")
             else before.takeIf { it is Update.Available } ?: Update.Idle
         }
+        _update.value = next
     }
 
     /** Downloads the release APK and hands it to the installer (Android asks to confirm). */
@@ -131,12 +144,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return@launch
         }
         try {
-            _update.value = Update.Downloading(0f)
-            val apk = com.iconforge.app.core.Updater.download(r, java.io.File(a.cacheDir, "update")) { p -> _update.value = Update.Downloading(p) }
+            _update.value = Update.Downloading(r, 0f)
+            val apk = com.iconforge.app.core.Updater.download(r, java.io.File(a.cacheDir, "update")) { p ->
+                _update.value = Update.Downloading(r, p)
+            }
             _update.value = Update.Available(r)
             a.exporter.install(apk, selfUpdate = true)
         } catch (e: Exception) {
-            _update.value = Update.Failed("Download failed: ${e.message ?: "no connection"}")
+            _update.value = Update.Failed("Download failed: ${e.message ?: "no connection"}", r)
         }
     }
 
