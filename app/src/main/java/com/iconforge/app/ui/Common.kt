@@ -103,20 +103,24 @@ val LocalIconShape = staticCompositionLocalOf { IconShape.DEFAULT }
 /** Size of the icon inside [LocalIconShape] (theme setting; 1 = as designed). */
 val LocalIconScale = staticCompositionLocalOf { 1f }
 
+/** Flat tiles of the theme being shown (null = off). */
+val LocalIconTile = staticCompositionLocalOf<com.iconforge.app.core.FlatTile?> { null }
+
 /** Light/dark mode icons are drawn in (null = the phone's mode); the home preview switches it. */
 val LocalIconNight = staticCompositionLocalOf<Boolean?> { null }
 
 /** Loads an icon asynchronously through the shared cache. */
 @Composable
 fun IconImage(src: IconSrc?, size: Dp, modifier: Modifier = Modifier, dim: Boolean = false,
-              shape: IconShape = LocalIconShape.current, fgScale: Float = LocalIconScale.current) {
+              shape: IconShape = LocalIconShape.current, fgScale: Float = LocalIconScale.current,
+              tile: com.iconforge.app.core.FlatTile? = LocalIconTile.current) {
     val ctx = LocalContext.current
     val px = with(LocalDensity.current) { size.roundToPx() }.coerceIn(24, 384)
     val loader = ctx.app.icons
     val night = LocalIconNight.current
-    val bmp by produceState<ImageBitmap?>(src?.let { loader.peek(it, px, shape, night, fgScale)?.asImageBitmap() }, src?.key, px, shape, night, fgScale) {
-        value = src?.let { loader.peek(it, px, shape, night, fgScale)?.asImageBitmap() }
-        if (src != null && value == null) value = loader.bitmap(src, px, shape, night, fgScale)?.asImageBitmap()
+    val bmp by produceState<ImageBitmap?>(src?.let { loader.peek(it, px, shape, night, fgScale, tile)?.asImageBitmap() }, src?.key, px, shape, night, fgScale, tile) {
+        value = src?.let { loader.peek(it, px, shape, night, fgScale, tile)?.asImageBitmap() }
+        if (src != null && value == null) value = loader.bitmap(src, px, shape, night, fgScale, tile)?.asImageBitmap()
     }
     Box(modifier.size(size), contentAlignment = Alignment.Center) {
         val b = bmp

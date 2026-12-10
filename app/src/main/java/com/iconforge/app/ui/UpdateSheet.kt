@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.iconforge.app.core.Updater
 
@@ -190,10 +191,10 @@ private fun ChangelogText(notes: String) {
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         lines.forEach { raw ->
-            val clean = raw.replace("**", "").replace("__", "").replace("`", "").trim()
+            val clean = raw.replace("__", "").replace("`", "").trim()
             when {
                 clean.startsWith("#") -> {
-                    val heading = clean.trimStart('#', ' ')
+                    val heading = clean.replace("**", "").trimStart('#', ' ')
                     if (heading.isNotEmpty() && !heading.equals("What's new", ignoreCase = true)) {
                         Text(
                             heading,
@@ -208,14 +209,21 @@ private fun ChangelogText(notes: String) {
                     Row(verticalAlignment = Alignment.Top) {
                         Text("•", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(end = 8.dp))
-                        Text(item, style = MaterialTheme.typography.bodyMedium)
+                        Text(withBold(item), style = MaterialTheme.typography.bodyMedium)
                     }
                 }
                 else -> {
-                    Text(clean, style = MaterialTheme.typography.bodyMedium)
+                    Text(withBold(clean), style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
+    }
+}
+
+/** "**x**" parts of a release note in semi-bold, the markers dropped. */
+private fun withBold(s: String) = androidx.compose.ui.text.buildAnnotatedString {
+    s.split("**").forEachIndexed { i, part ->
+        if (i % 2 == 1) withStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.SemiBold)) { append(part) } else append(part)
     }
 }
 

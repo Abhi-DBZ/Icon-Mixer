@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -278,8 +279,8 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
         AlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text("Delete \"${th.name}\"?") },
-            text = { Text("Its icon assignments are removed from Icon Mixer. An icon pack you already installed from it stays on the phone.") },
-            confirmButton = { TextButton(onClick = { vm.delete(th.id); deleting = null }) { Text("Delete") } },
+            text = { Text("Its icon assignments are removed from Icon Mixer (you can undo right after). An icon pack you already installed from it stays on the phone.") },
+            confirmButton = { TextButton(onClick = { vm.delete(th.id); deleting = null }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
         )
     }
@@ -296,11 +297,13 @@ private fun ThemeMenuButton(
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text("Edit icons") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) }, onClick = { menu = false; onEdit() })
             DropdownMenuItem(text = { Text("Preview") }, leadingIcon = { Icon(Icons.Outlined.Visibility, null) }, onClick = { menu = false; onPreview() })
-            DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) }, onClick = { menu = false; onRename() })
+            DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Outlined.DriveFileRenameOutline, null) }, onClick = { menu = false; onRename() })
             DropdownMenuItem(text = { Text("Duplicate") }, leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) }, onClick = { menu = false; onDuplicate() })
             DropdownMenuItem(text = { Text("Export") }, leadingIcon = { Icon(Icons.Outlined.FileDownload, null) }, onClick = { menu = false; onExport() })
             DropdownMenuItem(text = { Text("Share") }, leadingIcon = { Icon(Icons.Outlined.Share, null) }, onClick = { menu = false; onShare() })
-            DropdownMenuItem(text = { Text("Delete") }, leadingIcon = { Icon(Icons.Outlined.Delete, null) }, onClick = { menu = false; onDelete() })
+            androidx.compose.material3.HorizontalDivider()
+            val red = MaterialTheme.colorScheme.error
+            DropdownMenuItem(text = { Text("Delete", color = red) }, leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = red) }, onClick = { menu = false; onDelete() })
         }
     }
 }
@@ -354,7 +357,7 @@ private fun ActiveThemeCard(
                 )
             }
             if (previewIcons.isNotEmpty()) {
-                CompositionLocalProvider(LocalIconShape provides IconShape.of(t.iconShape), LocalIconScale provides t.iconScale) {
+                CompositionLocalProvider(LocalIconShape provides IconShape.of(t.iconShape), LocalIconScale provides t.iconScale, LocalIconTile provides com.iconforge.app.core.FlatTile.of(t)) {
                     Row(Modifier.fillMaxWidth().padding(top = 8.dp, end = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         previewIcons.forEach { IconImage(it, 28.dp) }
                     }

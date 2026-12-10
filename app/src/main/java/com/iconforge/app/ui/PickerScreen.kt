@@ -155,7 +155,7 @@ fun PickerScreen(main: MainViewModel, nav: NavHostController, themeId: Long, key
         LaunchedEffect(query, selected) { if (gridState.firstVisibleItemIndex > 0) gridState.scrollToItem(0) }
 
         // imePadding: the grid ends at the top of the keyboard instead of running under it.
-      CompositionLocalProvider(LocalIconShape provides shape, LocalIconScale provides fgScale) {
+      CompositionLocalProvider(LocalIconShape provides shape, LocalIconScale provides fgScale, LocalIconTile provides com.iconforge.app.core.FlatTile.of(pickerTheme)) {
         Column(Modifier.fillMaxSize().padding(pad).imePadding()) {
             // One row of actions (icon + short label) instead of chips that wrap onto several lines.
             AnimatedVisibility(visible = !searching && !scrolled) {
@@ -323,7 +323,7 @@ fun PickerScreen(main: MainViewModel, nav: NavHostController, themeId: Long, key
         // Fully expanded + compact, so the action buttons are always on screen.
         val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(onDismissRequest = { preview = null }, sheetState = sheet) {
-          CompositionLocalProvider(LocalIconShape provides shape, LocalIconScale provides fgScale) {
+          CompositionLocalProvider(LocalIconShape provides shape, LocalIconScale provides fgScale, LocalIconTile provides com.iconforge.app.core.FlatTile.of(pickerTheme)) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).navigationBarsPadding()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconImage(IconSrc.Pack(c.pack, c.drawable), 72.dp)

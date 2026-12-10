@@ -132,7 +132,7 @@ fun PreviewScreen(main: MainViewModel, nav: NavHostController, themeId: Long) {
     val label = if (dark || onPhoto) TextStyle(color = Color.White, fontSize = 11.sp, shadow = Shadow(Color.Black.copy(alpha = 0.7f), Offset(0f, 1f), 4f))
         else TextStyle(color = ink, fontSize = 11.sp)
 
-    CompositionLocalProvider(LocalIconShape provides shape, LocalIconNight provides dark, LocalIconScale provides fgScale) {
+    CompositionLocalProvider(LocalIconShape provides shape, LocalIconNight provides dark, LocalIconScale provides fgScale, LocalIconTile provides com.iconforge.app.core.FlatTile.of(theme)) {
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(gradient))) {
             photo?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
@@ -177,7 +177,7 @@ fun PreviewScreen(main: MainViewModel, nav: NavHostController, themeId: Long) {
                             Box {
                                 // An app without an icon shows its normal icon, as on the real home screen.
                                 IconImage(IconSrc.of(m, app) ?: IconSrc.original(app), if (columns == 4) 56.dp else 48.dp,
-                                    shape = if (m == null) IconShape.DEFAULT else shape)
+                                    shape = if (m == null) IconShape.DEFAULT else shape, tile = if (m == null) null else LocalIconTile.current)
                                 if (highlight && m == null) Box(
                                     Modifier.align(Alignment.TopEnd).size(14.dp).clip(CircleShape).background(Color(0xFFE53935)),
                                 )

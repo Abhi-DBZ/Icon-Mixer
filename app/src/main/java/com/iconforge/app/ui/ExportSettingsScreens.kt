@@ -226,26 +226,38 @@ fun ExportScreen(nav: NavHostController, themeId: Long) {
                 Column(Modifier.padding(vertical = 12.dp)) {
                     Text("Options", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(horizontal = 16.dp))
-                    OptionLabel("Icon shape · adaptive icons")
+                    val tile = com.iconforge.app.core.FlatTile.of(t)
+                    OptionLabel(if (tile != null) "Icon shape · tiles" else "Icon shape · adaptive icons")
                     ShapeSelector(IconShape.of(t.iconShape)) { vm.setIconShape(it.name) }
-                    if (t.iconShape != "DEFAULT") {
-                        InnerSizeSlider(t.iconScale) { vm.setIconScale(it) }
+                    if (t.iconShape != "DEFAULT" || tile != null) InnerSizeSlider(t.iconScale) { vm.setIconScale(it) }
+                    if (t.iconShape != "DEFAULT" && tile == null) {
                         val all by vm.settings.shapeAllIcons.collectAsState()
                         SwitchRow("Shape every icon", "Also icons that aren't adaptive", all) { vm.settings.setShapeAllIcons(it) }
                     }
+                    // Flat tiles: every icon's symbol on a plain colour tile (e.g. a white icon pack
+                    // on one colour, Windows-Phone style).
+                    SwitchRow("Flat tiles", "Every icon on a plain colour tile · great with white icon packs", tile != null) { on ->
+                        if (on) vm.setTile(t.tileColour ?: DEFAULT_TILE, t.tileGlyph ?: android.graphics.Color.WHITE)
+                        else vm.setTile(null, null)
+                    }
+                    if (tile != null) TileOptions(tile) { plate, glyph -> vm.setTile(plate, glyph) }
                     val live by vm.settings.liveColours.collectAsState()
-                    val recolourLive = live && android.os.Build.VERSION.SDK_INT >= 31
-                    if (t.iconShape != "DEFAULT" && !recolourLive) {
-                        IconColourPreview(t.id, IconShape.of(t.iconShape), t.iconScale, colour = null, recolour = false)
+                    val recolourLive = live && android.os.Build.VERSION.SDK_INT >= 31 && tile == null
+                    if ((t.iconShape != "DEFAULT" || tile != null) && !recolourLive) {
+                        IconColourPreview(t.id, IconShape.of(t.iconShape), t.iconScale, colour = null, recolour = false, tile = tile)
                     }
                     OptionLabel("Icon size")
-                    SizePicker(t.id, IconShape.of(t.iconShape), size) { vm.settings.setExportSize(it) }
+                    SizePicker(t.id, IconShape.of(t.iconShape), size, tile) { vm.settings.setExportSize(it) }
                     Gap(h = 4.dp)
                     SwitchRow(
                         "Live Material You colours",
-                        if (t.iconShape != "DEFAULT") "Experimental · follow your wallpaper, in your shape"
-                        else "Experimental · icons follow your wallpaper colours",
+                        when {
+                            tile != null -> "Not used with flat tiles (tiles are pictures)"
+                            t.iconShape != "DEFAULT" -> "Experimental · follow your wallpaper, in your shape"
+                            else -> "Experimental · icons follow your wallpaper colours"
+                        },
                         live,
+                        enabled = tile == null,
                     ) { vm.settings.setLiveColours(it) }
                     if (recolourLive) {
                         OptionLabel("Icon colours \u00b7 Material You icons")
@@ -306,17 +318,17 @@ fun ExportScreen(nav: NavHostController, themeId: Long) {
  * icons, drawn at that size). The size on the home screen is the launcher's choice, not this.
  */
 @Composable
-private fun SizePicker(themeId: Long, shape: IconShape, selected: Int, onPick: (Int) -> Unit) {
+private fun SizePicker(themeId: Long, shape: IconShape, selected: Int, tile: com.iconforge.app.core.FlatTile?, onPick: (Int) -> Unit) {
     val a = LocalContext.current.app
     val sizes = listOf(128 to "S", 192 to "M", 256 to "L")
-    val bytes by androidx.compose.runtime.produceState<List<Int>?>(null, themeId, shape) {
+    val bytes by androidx.compose.runtime.produceState<List<Int>?>(null, themeId, shape, tile) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             val maps = a.db.mappings().forTheme(themeId)
             val m = maps.firstOrNull { it.source == com.iconforge.app.data.Source.PACK } ?: maps.firstOrNull()
             val app = m?.let { mm -> a.db.apps().all().firstOrNull { it.componentKey == mm.componentKey } }
             val src = com.iconforge.app.core.IconSrc.of(m, app) ?: com.iconforge.app.core.IconSrc.App(a.packageName, "")
             sizes.map { (px, _) ->
-                val b = a.icons.renderForExport(src, px, shape) ?: return@withContext null
+                val b = a.icons.renderForExport(src, px, shape, tile = tile) ?: return@withContext null
                 java.io.ByteArrayOutputStream().also { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }.size()
             }
         }
@@ -347,10 +359,11 @@ private fun SizePicker(themeId: Long, shape: IconShape, selected: Int, onPick: (
 
 /** A few of the theme's pack icons in light and dark mode, in the chosen shape and colour. */
 @Composable
-private fun IconColourPreview(themeId: Long, shape: IconShape, fgScale: Float, colour: Int?, recolour: Boolean = true) {
+private fun IconColourPreview(themeId: Long, shape: IconShape, fgScale: Float, colour: Int?, recolour: Boolean = true,
+                              tile: com.iconforge.app.core.FlatTile? = null) {
     val a = LocalContext.current.app
     val px = with(androidx.compose.ui.platform.LocalDensity.current) { 40.dp.roundToPx() }
-    val rows by androidx.compose.runtime.produceState<List<List<androidx.compose.ui.graphics.ImageBitmap>>?>(null, themeId, shape, fgScale, colour, recolour) {
+    val rows by androidx.compose.runtime.produceState<List<List<androidx.compose.ui.graphics.ImageBitmap>>?>(null, themeId, shape, fgScale, colour, recolour, tile) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             val apps = a.db.apps().all().associateBy { it.componentKey }
             val srcs = a.db.mappings().forTheme(themeId)
@@ -362,7 +375,7 @@ private fun IconColourPreview(themeId: Long, shape: IconShape, fgScale: Float, c
             val to = if (recolour) colour?.let { com.iconforge.app.export.IconPalette.forSeed(it) } else null
             listOf(false, true).map { night ->
                 srcs.mapNotNull { s ->
-                    a.icons.renderForExport(s, px, shape, night = night, fgScale = fgScale)
+                    a.icons.renderForExport(s, px, shape, night = night, fgScale = fgScale, tile = tile)
                         ?.let { b -> if (from != null && to != null) com.iconforge.app.export.IconPalette.recolour(b, from, to) else b }
                         ?.asImageBitmap()
                 }
@@ -392,7 +405,30 @@ private fun IconColourPreview(themeId: Long, shape: IconShape, fgScale: Float, c
     }
 }
 
-/** How big the icon sits inside the shape (80-120 %); saved when the finger lifts. */
+/** Tile colour of a newly switched-on flat-tile theme (Windows-Phone cobalt). */
+private const val DEFAULT_TILE = 0xFF1E88E5.toInt()
+
+/** Flat tiles: the tile colour (one sideways row) and what colour the symbols are painted. */
+@Composable
+private fun TileOptions(tile: com.iconforge.app.core.FlatTile, onChange: (Int, Int?) -> Unit) {
+    val ctx = LocalContext.current
+    // "Wallpaper" takes the wallpaper's main colour now; the tile keeps it after that.
+    val wallColour = remember { if (android.os.Build.VERSION.SDK_INT >= 31) ctx.getColor(android.R.color.system_accent1_600) else null }
+    OptionLabel("Tile colour")
+    ColourPicker(wallpaper = wallColour != null && tile.plate == wallColour, seed = tile.plate, swatch = 34, oneRow = true,
+        onWallpaper = { wallColour?.let { onChange(it, tile.glyph) } }, onColour = { onChange(it, tile.glyph) })
+    OptionLabel("Symbol colour")
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        listOf("White" to android.graphics.Color.WHITE, "Black" to android.graphics.Color.BLACK, "Own colours" to null).forEach { (label, c) ->
+            FilterChip(selected = tile.glyph == c, onClick = { onChange(tile.plate, c) }, label = { Text(label) })
+        }
+    }
+}
+
+/** How big the icon sits inside the shape (60-120 %); saved when the finger lifts. */
 @Composable
 private fun InnerSizeSlider(saved: Float, onSave: (Float) -> Unit) {
     var v by remember(saved) { mutableStateOf(saved) }
@@ -405,7 +441,7 @@ private fun InnerSizeSlider(saved: Float, onSave: (Float) -> Unit) {
     androidx.compose.material3.Slider(
         value = v, onValueChange = { v = Math.round(it * 20) / 20f },
         onValueChangeFinished = { onSave(v) },
-        valueRange = 0.8f..1.2f, steps = 7,
+        valueRange = 0.6f..1.2f, steps = 11,
         modifier = Modifier.padding(horizontal = 16.dp).height(32.dp),
     )
 }
@@ -416,17 +452,18 @@ private fun OptionLabel(text: String) = Text(text, style = MaterialTheme.typogra
 
 /** One-line title + short hint + switch; the whole row toggles. */
 @Composable
-private fun SwitchRow(title: String, hint: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun SwitchRow(title: String, hint: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(horizontal = 16.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().clickable(enabled = enabled) { onChange(!checked) }.padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(title, style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f))
             Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Gap(w = 12.dp)
-        Switch(checked, onChange)
+        Switch(checked, onChange, enabled = enabled)
     }
 }
 

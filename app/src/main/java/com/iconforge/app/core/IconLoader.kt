@@ -68,6 +68,18 @@ sealed interface IconSrc {
     }
 }
 
+/**
+ * Flat tiles (theme setting, Windows-Phone style): every icon's symbol drawn on a [plate]-coloured
+ * tile in the theme's shape, painted in [glyph] (null = the icon's own colours).
+ */
+data class FlatTile(val plate: Int, val glyph: Int?) {
+    val key: String get() = Integer.toHexString(plate) + "." + (glyph?.let { Integer.toHexString(it) } ?: "own")
+
+    companion object {
+        fun of(t: com.iconforge.app.data.ThemeEntity?): FlatTile? = t?.tileColour?.let { FlatTile(it, t.tileGlyph) }
+    }
+}
+
 /** Loads icons as bitmaps, with a memory-bounded cache shared by the whole UI. */
 class IconLoader(private val context: Context, private val packs: IconPacks, private val settings: com.iconforge.app.data.Settings) {
     private val pm = context.packageManager
@@ -77,21 +89,22 @@ class IconLoader(private val context: Context, private val packs: IconPacks, pri
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount / 1024
     }
 
-    private fun cacheKey(src: IconSrc, sizePx: Int, shape: IconShape, night: Boolean?, fgScale: Float) =
+    private fun cacheKey(src: IconSrc, sizePx: Int, shape: IconShape, night: Boolean?, fgScale: Float, tile: FlatTile?) =
         "${src.key}@$sizePx#${shape.name}${if (settings.shapeAllIcons.value) "+all" else ""}" +
-            "${if (shape != IconShape.DEFAULT && fgScale != 1f) "*$fgScale" else ""}~$night"
+            "${if ((shape != IconShape.DEFAULT || tile != null) && fgScale != 1f) "*$fgScale" else ""}~$night" +
+            (tile?.let { "[${it.key}]" } ?: "")
 
-    fun peek(src: IconSrc, sizePx: Int, shape: IconShape = IconShape.DEFAULT, night: Boolean? = null, fgScale: Float = 1f): Bitmap? =
-        cache.get(cacheKey(src, sizePx, shape, night, fgScale))
+    fun peek(src: IconSrc, sizePx: Int, shape: IconShape = IconShape.DEFAULT, night: Boolean? = null, fgScale: Float = 1f, tile: FlatTile? = null): Bitmap? =
+        cache.get(cacheKey(src, sizePx, shape, night, fgScale, tile))
 
     /** [night]: draw pack icons in light/dark mode (null = the phone's current mode). */
-    suspend fun bitmap(src: IconSrc, sizePx: Int, shape: IconShape = IconShape.DEFAULT, night: Boolean? = null, fgScale: Float = 1f): Bitmap? {
-        val ck = cacheKey(src, sizePx, shape, night, fgScale)
+    suspend fun bitmap(src: IconSrc, sizePx: Int, shape: IconShape = IconShape.DEFAULT, night: Boolean? = null, fgScale: Float = 1f, tile: FlatTile? = null): Bitmap? {
+        val ck = cacheKey(src, sizePx, shape, night, fgScale, tile)
         cache.get(ck)?.let { return it }
         return withContext(Dispatchers.IO) {
             val file = diskFile(ck, src, night)
             val cached = file?.takeIf { it.exists() }?.let { runCatching { BitmapFactory.decodeFile(it.path) }.getOrNull() }
-            (cached ?: renderForExport(src, sizePx, shape, night, fgScale)?.also { b -> file?.let { saveToDisk(b, it) } })
+            (cached ?: renderForExport(src, sizePx, shape, night, fgScale, tile)?.also { b -> file?.let { saveToDisk(b, it) } })
                 ?.also { cache.put(ck, it) }
         }
     }
@@ -164,10 +177,78 @@ class IconLoader(private val context: Context, private val packs: IconPacks, pri
     private val forcedScale = ThreadLocal<Float?>()
 
     /** Full-quality bitmap for export (not cached). [night]: draw pack icons in light/dark mode. */
-    fun renderForExport(src: IconSrc, sizePx: Int, shape: IconShape = IconShape.DEFAULT, night: Boolean? = null, fgScale: Float = 1f): Bitmap? {
+    fun renderForExport(src: IconSrc, sizePx: Int, shape: IconShape = IconShape.DEFAULT, night: Boolean? = null, fgScale: Float = 1f, tile: FlatTile? = null): Bitmap? {
         val prev = forcedNight.get(); val prevScale = forcedScale.get()
         forcedNight.set(night); forcedScale.set(fgScale)
-        return try { runCatching { render(src, sizePx, shape) }.getOrNull() } finally { forcedNight.set(prev); forcedScale.set(prevScale) }
+        return try {
+            runCatching { if (tile != null) renderTile(src, sizePx, shape, tile) else render(src, sizePx, shape) }.getOrNull()
+        } finally { forcedNight.set(prev); forcedScale.set(prevScale) }
+    }
+
+    // ---------------------------------------------------------------- flat tiles
+
+    /**
+     * Flat tile: the icon's symbol on a plain plate in the theme's shape ("Launcher default" =
+     * square). A white-glyph pack + a colour gives Windows-Phone-like tiles; full-colour icons
+     * give up their own background (the logo is cut out). A per-icon plate colour or size
+     * (Adjust) wins over the theme's; apps the pack lacks use their own symbol.
+     */
+    private fun renderTile(src0: IconSrc, s: Int, shape: IconShape, tile: FlatTile): Bitmap? {
+        var src = src0; var k = fgScale(); var plateColour = tile.plate
+        if (src is IconSrc.Adjusted) { k *= src.scale; src.bgColor?.let { plateColour = it }; src = src.base }
+        if (src is IconSrc.Generated) src = IconSrc.App(src.packageName, src.activityName)
+        val sym = symbol(src, s, tinted = tile.glyph != null) ?: return null
+        val plate = if (shape == IconShape.DEFAULT) IconShape.SQUARE else shape
+        val path = plate.path(s.toFloat())
+        val out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        c.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = plateColour })
+        val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            tile.glyph?.let { colorFilter = android.graphics.PorterDuffColorFilter(it, PorterDuff.Mode.SRC_IN) }
+        }
+        val side = s * k; val off = (s - side) / 2f
+        c.save(); c.clipPath(path)
+        c.drawBitmap(sym, null, RectF(off, off, off + side, off + side), p)
+        c.restore()
+        return out
+    }
+
+    /**
+     * The icon's symbol on a transparent background, framed like the icon ([s] x [s]):
+     * transparent pack icons as they are; adaptive icons their themed-icon symbol ([tinted]) or
+     * foreground; icons with their own background the logo cut out of it (own colours kept).
+     */
+    private fun symbol(src: IconSrc, s: Int, tinted: Boolean): Bitmap? {
+        val d = drawable(src) ?: return null
+        if (d is AdaptiveIconDrawable) {
+            val mono = if (Build.VERSION.SDK_INT >= 33 && tinted) d.monochrome else null
+            (mono ?: d.foreground)?.let { layer ->
+                val out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+                val inset = s / 4
+                layer.setBounds(-inset, -inset, s + inset, s + inset)
+                layer.draw(Canvas(out))
+                if (mono != null) return out
+                // A foreground covering most of the icon is a picture, not a symbol.
+                val px = IntArray(s * s).also { out.getPixels(it, 0, s, 0, 0, s, s) }
+                if (px.count { (it ushr 24) > 128 } <= s * s * 0.45) return out
+            }
+            val full = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+            val inset = s / 4
+            val fc = Canvas(full)
+            d.background?.let { it.setBounds(-inset, -inset, s + inset, s + inset); it.draw(fc) }
+            d.foreground?.let { it.setBounds(-inset, -inset, s + inset, s + inset); it.draw(fc) }
+            return cutLogo(full)
+        }
+        return cutLogo(d.toBitmap(s, s, Bitmap.Config.ARGB_8888))
+    }
+
+    /** [b] with its own background removed when it has one (only the logo kept); else [b]. */
+    private fun cutLogo(b: Bitmap): Bitmap {
+        val s = b.width
+        val px = IntArray(s * s).also { b.getPixels(it, 0, s, 0, 0, s, s) }
+        val mask = PackLookAnalyzer.logoMask(px, s) ?: return b
+        for (i in px.indices) if (mask[i].toInt() == 0) px[i] = 0
+        return Bitmap.createBitmap(px, s, s, Bitmap.Config.ARGB_8888)
     }
 
     private fun render(src: IconSrc, sizePx: Int, shape: IconShape): Bitmap? = when (src) {

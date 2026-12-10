@@ -89,6 +89,13 @@ class ThemeRepository(
         if (t.iconColour != colour) db.themes().update(t.copy(iconColour = colour, updatedAt = System.currentTimeMillis()))
     }
 
+    /** Flat tiles on ([plate] colour, [glyph] colour or null = own colours) or off ([plate] null). */
+    suspend fun setTile(id: Long, plate: Int?, glyph: Int?) {
+        val t = db.themes().get(id) ?: return
+        if (t.tileColour != plate || t.tileGlyph != glyph)
+            db.themes().update(t.copy(tileColour = plate, tileGlyph = glyph, updatedAt = System.currentTimeMillis()))
+    }
+
     suspend fun setIconScale(id: Long, scale: Float) {
         val t = db.themes().get(id) ?: return
         if (t.iconScale != scale) db.themes().update(t.copy(iconScale = scale, updatedAt = System.currentTimeMillis()))

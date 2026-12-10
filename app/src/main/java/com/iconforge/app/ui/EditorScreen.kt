@@ -40,6 +40,15 @@ import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.SelectAll
+import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.Category
+import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.RemoveDone
+import androidx.compose.material.icons.outlined.DoneAll
+import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.DropdownMenu
@@ -140,19 +149,30 @@ fun EditorScreen(main: MainViewModel, nav: NavHostController, themeId: Long, ini
                         Box {
                             IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
                             DropdownMenu(menu, { menu = false }) {
-                                DropdownMenuItem(text = { Text("Export…") }, leadingIcon = { Icon(Icons.Outlined.FileDownload, null) },
-                                    onClick = { menu = false; nav.navigate(Routes.export(themeId)) })
-                                DropdownMenuItem(text = { Text("Auto-fill missing…") }, onClick = { menu = false; autoFill = true })
-                                if ((counts[EditorViewModel.Filter.REVIEW] ?: 0) > 0) DropdownMenuItem(
-                                    text = { Text("Keep all auto-filled") }, onClick = { menu = false; main.acceptAll(themeId) })
-                                DropdownMenuItem(text = { Text("Remove auto-filled icons") }, onClick = { menu = false; main.removeAutoFilled(themeId) })
-                                DropdownMenuItem(text = { Text("Preview on home screen") }, onClick = { menu = false; nav.navigate(Routes.preview(themeId)) })
-                                DropdownMenuItem(text = { Text("Fill missing from a pack…") }, onClick = { menu = false; packChooser = PackAction.FILL })
-                                DropdownMenuItem(text = { Text("Apply a pack to all…") }, onClick = { menu = false; packChooser = PackAction.APPLY })
-                                DropdownMenuItem(text = { Text("Change base pack…") }, onClick = { menu = false; packChooser = PackAction.BASE })
-                                DropdownMenuItem(text = { Text("Icon shape: ${shape.label}…") }, onClick = { menu = false; shapeDialog = true })
-                                DropdownMenuItem(text = { Text("Select all shown") }, onClick = { menu = false; vm.selectAllVisible() })
-                                DropdownMenuItem(text = { Text("Reset entire theme") }, onClick = { menu = false; confirmReset = true })
+                                // Grouped: go somewhere · auto-fill · whole-theme packs and look · selection · reset.
+                                @Composable
+                                fun entry(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, red: Boolean = false, onClick: () -> Unit) {
+                                    val tint = if (red) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                    DropdownMenuItem(
+                                        text = { Text(text, color = if (red) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.Unspecified) },
+                                        leadingIcon = { Icon(icon, null, tint = tint) },
+                                        onClick = { menu = false; onClick() },
+                                    )
+                                }
+                                entry("Export…", Icons.Outlined.FileDownload) { nav.navigate(Routes.export(themeId)) }
+                                entry("Preview on home screen", Icons.Outlined.Visibility) { nav.navigate(Routes.preview(themeId)) }
+                                androidx.compose.material3.HorizontalDivider()
+                                entry("Auto-fill missing…", Icons.Outlined.AutoFixHigh) { autoFill = true }
+                                if ((counts[EditorViewModel.Filter.REVIEW] ?: 0) > 0) entry("Keep all auto-filled", Icons.Outlined.DoneAll) { main.acceptAll(themeId) }
+                                entry("Remove auto-filled icons", Icons.Outlined.RemoveDone) { main.removeAutoFilled(themeId) }
+                                androidx.compose.material3.HorizontalDivider()
+                                entry("Fill missing from a pack…", Icons.Outlined.AddPhotoAlternate) { packChooser = PackAction.FILL }
+                                entry("Apply a pack to all…", Icons.Outlined.Layers) { packChooser = PackAction.APPLY }
+                                entry("Change base pack…", Icons.Outlined.SwapHoriz) { packChooser = PackAction.BASE }
+                                entry("Icon shape: ${shape.label}…", Icons.Outlined.Category) { shapeDialog = true }
+                                androidx.compose.material3.HorizontalDivider()
+                                entry("Select all shown", Icons.Outlined.SelectAll) { vm.selectAllVisible() }
+                                entry("Reset entire theme", Icons.Outlined.RestartAlt, red = true) { confirmReset = true }
                             }
                         }
                     }
@@ -189,7 +209,7 @@ fun EditorScreen(main: MainViewModel, nav: NavHostController, themeId: Long, ini
             }
         },
     ) { pad ->
-      CompositionLocalProvider(LocalIconShape provides shape, LocalIconScale provides fgScale) {
+      CompositionLocalProvider(LocalIconShape provides shape, LocalIconScale provides fgScale, LocalIconTile provides com.iconforge.app.core.FlatTile.of(theme)) {
         Column(Modifier.fillMaxSize().padding(pad)) {
             SearchField(query, { vm.query.value = it }, "Search apps", Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
@@ -260,7 +280,7 @@ fun EditorScreen(main: MainViewModel, nav: NavHostController, themeId: Long, ini
         onDismissRequest = { confirmReset = false },
         title = { Text("Reset entire theme?") },
         text = { Text("All manual choices are dropped and icons are re-matched from the base pack. You can undo this.") },
-        confirmButton = { TextButton(onClick = { confirmReset = false; main.resetTheme(themeId) }) { Text("Reset") } },
+        confirmButton = { TextButton(onClick = { confirmReset = false; main.resetTheme(themeId) }) { Text("Reset", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Cancel") } },
     )
 }
@@ -331,7 +351,7 @@ private fun EditorGridCell(r: AppRow, picked: Boolean, onClick: () -> Unit, onLo
                     .size(22.dp).clip(CircleShape).background(cellBg).padding(1.5.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                IconImage(IconSrc.original(r.app), 19.dp, shape = IconShape.DEFAULT)
+                IconImage(IconSrc.original(r.app), 19.dp, shape = IconShape.DEFAULT, tile = null)
             }
             if (picked) SelectedTick(Modifier.align(Alignment.TopStart))
         }
@@ -356,7 +376,7 @@ private fun EditorListRow(r: AppRow, picked: Boolean, onClick: () -> Unit, onLon
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box {
-            IconImage(IconSrc.original(r.app), 40.dp, shape = IconShape.DEFAULT)
+            IconImage(IconSrc.original(r.app), 40.dp, shape = IconShape.DEFAULT, tile = null)
             if (picked) SelectedTick(Modifier.align(Alignment.TopStart))
         }
         Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.padding(horizontal = 8.dp).size(16.dp),

@@ -131,6 +131,8 @@ class PackExporter(
         val size = settings.exportSize.value
         val shape = com.iconforge.app.core.IconShape.of(theme.iconShape)
         val fg = theme.iconScale
+        // Flat tiles: every icon on a plain colour tile (pictures only, so no live copies).
+        val tile = com.iconforge.app.core.FlatTile.of(theme)
         // Own colour for live Material You icons: wallpaper colour references become fixed colours.
         val iconPalette = theme.iconColour?.let { IconPalette.forSeed(it) }
         val apps = db.apps().all().associateBy { it.componentKey }
@@ -174,8 +176,8 @@ class PackExporter(
             bySource[src.key]?.let { return it }
             // Draw in light and dark mode; keep the dark picture only when it differs
             // (packs with day/night icons), so the launcher can switch with the phone's theme.
-            val bmp = loader.renderForExport(src, size, shape, night = false, fgScale = fg) ?: return null
-            val dark = loader.renderForExport(src, size, shape, night = true, fgScale = fg)?.takeIf { !it.sameAs(bmp) }
+            val bmp = loader.renderForExport(src, size, shape, night = false, fgScale = fg, tile = tile) ?: return null
+            val dark = loader.renderForExport(src, size, shape, night = true, fgScale = fg, tile = tile)?.takeIf { !it.sameAs(bmp) }
             val name = unique(base)
             icons += PackIcon(name, bmp.png(), dark?.png())
             bySource[src.key] = name
@@ -208,7 +210,7 @@ class PackExporter(
                 else -> "app_" + ApkBuilder.resName(m.packageName)
             }
             // Pack icons only; adjusted ones (size / plate) are pictures.
-            val canLive = forApk && live && m.source == Source.PACK && m.scale == 1f && m.bgColor == null
+            val canLive = forApk && live && tile == null && m.source == Source.PACK && m.scale == 1f && m.bgColor == null
             val res = (if (canLive) addLive(m.iconPack!!, m.iconResource!!, base) else null) ?: addIcon(src, base) ?: return@forEachIndexed
             if (previews.size < 4) previews += src
             val cls = m.componentKey.substringAfter('/')
@@ -223,7 +225,7 @@ class PackExporter(
                     val newPrefix = "cal_" + ApkBuilder.resName(m.packageName) + "_"
                     val ok = (1..31).all { d ->
                         val n = newPrefix + d
-                        names.add(n) && loader.renderForExport(IconSrc.Pack(m.iconPack, prefix + d), size, shape, fgScale = fg)
+                        names.add(n) && loader.renderForExport(IconSrc.Pack(m.iconPack, prefix + d), size, shape, fgScale = fg, tile = tile)
                             ?.let { icons += PackIcon(n, it.png()); true } == true
                     }
                     if (ok) calendars += PackCalendar(m.packageName, cls, newPrefix)
@@ -253,7 +255,7 @@ class PackExporter(
                     if (copied.add(drawable) && copied.size % 25 == 0)
                         progress(0.85f * (copied.size.toFloat() / pictures), "Copying ${pack.label} ${copied.size}/$pictures")
                     val name = ApkBuilder.resName(drawable)
-                    val res = (if (forApk && live) addLive(base, drawable, name) else null)
+                    val res = (if (forApk && live && tile == null) addLive(base, drawable, name) else null)
                         ?: addIcon(IconSrc.Pack(base, drawable), name) ?: return@forEach
                     outMaps += PackMapping(comp.substringBefore('/'), comp.substringAfter('/'), res)
                 }
@@ -262,13 +264,14 @@ class PackExporter(
 
         progress(0.88f, "Packing")
         sources.forEach { it.close() }
-        val previewPngs = previews.mapNotNull { loader.renderForExport(it, size, shape, fgScale = fg)?.png() }
+        val previewPngs = previews.mapNotNull { loader.renderForExport(it, size, shape, fgScale = fg, tile = tile)?.png() }
         val collage = previewPngs.takeIf { it.isNotEmpty() }?.let { PackIcon(unique("ic_pack_preview"), collage(it, size)) }
         val json = JSONObject().apply {
             put("format", "iconforge-theme"); put("version", 1)
             put("name", theme.name); put("createdAt", theme.createdAt); put("exportedAt", System.currentTimeMillis())
             put("basePack", theme.basePack ?: JSONObject.NULL); put("iconSize", size); put("iconShape", theme.iconShape); put("iconScale", theme.iconScale.toDouble())
             theme.iconColour?.let { put("iconColour", it) }
+            theme.tileColour?.let { put("tileColour", it); put("tileGlyph", theme.tileGlyph ?: JSONObject.NULL) }
             put("packageName", packageNameFor(theme)); put("mappings", jsonMaps)
         }
         RenderedTheme(theme, packageNameFor(theme), icons, outMaps, json, collage, calendars, bundle.takeIf { !it.isEmpty })
@@ -422,6 +425,7 @@ class PackExporter(
         if (base != null) repo.setBasePack(id, base)
         json.optString("iconShape").takeIf { it.isNotEmpty() }?.let { repo.setIconShape(id, it) }
         if (json.has("iconColour")) repo.setIconColour(id, json.optInt("iconColour"))
+        if (json.has("tileColour")) repo.setTile(id, json.optInt("tileColour"), if (json.isNull("tileGlyph")) null else json.optInt("tileGlyph"))
         json.optDouble("iconScale", 1.0).toFloat().takeIf { it in 0.5f..1.5f && it != 1f }?.let { repo.setIconScale(id, it) }
         val dir = File(repo.customDir, "t$id").apply { mkdirs() }
         val arr = json.optJSONArray("mappings") ?: JSONArray()
