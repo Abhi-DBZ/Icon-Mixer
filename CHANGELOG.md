@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.19.1
+
+- **Save or share a pack you built earlier**: Export now shows Save and Share for the theme's installed icon pack at any time, so you no longer have to build again to get the APK file.
+
 ## v1.19.0
 
 - **Flat tiles**: New option in Export → Options. Every icon is drawn on a plain colour tile in your chosen shape (pick Square for a Windows-Phone look). Works with white / plain icon packs: choose the tile colour (or take it from your wallpaper) and paint the symbols White, Black or keep their own colours. Apps your pack doesn't cover get their own symbol on the same tile. Per-icon plate colour and size from Adjust still win.

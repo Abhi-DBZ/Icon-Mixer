@@ -77,6 +77,7 @@ import androidx.navigation.NavHostController
 import com.iconforge.app.app
 import com.iconforge.app.core.IconShape
 import com.iconforge.app.data.Settings
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -94,8 +95,18 @@ fun ExportScreen(nav: NavHostController, themeId: Long) {
     // Packs can be installed/removed outside the app: refresh on resume and after each step.
     androidx.lifecycle.compose.LifecycleResumeEffect(state) { vm.refreshInstalled(); onPauseOrDispose { } }
 
+    // Without a fresh build, Save / Share use the pack already installed on the phone.
+    val installedApk = remember(installed, ready, state) { if (vm.isInstalled(t)) vm.installedApk(t) else null }
     val saveApk = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")) { uri ->
-        if (uri != null && ready != null) vm.saveApk(ready, uri)
+        val apk = ready ?: installedApk
+        if (uri != null && apk != null) vm.saveApk(apk, uri, mark = ready != null)
+    }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val shareApk: (java.io.File) -> Unit = { f ->
+        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f)
+        val send = Intent(Intent.ACTION_SEND).setType("application/vnd.android.package-archive")
+            .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        ctx.startActivity(Intent.createChooser(send, "Share icon pack"))
     }
     val saveZip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) vm.exportZip(uri)
@@ -156,15 +167,26 @@ fun ExportScreen(nav: NavHostController, themeId: Long) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilledTonalButton(onClick = { installOrRequest(ready) }, modifier = Modifier.weight(1f)) { Text("Install") }
                             OutlinedButton(onClick = { saveApk.launch(vm.fileName(t) + ".apk") }) { Text("Save") }
-                            OutlinedButton(onClick = {
-                                val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", ready)
-                                val send = Intent(Intent.ACTION_SEND).setType("application/vnd.android.package-archive")
-                                    .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                ctx.startActivity(Intent.createChooser(send, "Share icon pack"))
-                            }) { Text("Share") }
+                            OutlinedButton(onClick = { shareApk(ready) }) { Text("Share") }
                         }
                         Text("${ready.length() / 1024} KB", style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else if (installedApk != null) {
+                        // Built earlier: save or share the installed pack as an APK file.
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "Installed APK" + (mineInstalled?.versionName?.let { " · v$it" } ?: "") + " · ${installedApk.length() / 1024} KB",
+                                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                            )
+                            OutlinedButton(onClick = { saveApk.launch(vm.fileName(t) + ".apk") }, enabled = !working) { Text("Save") }
+                            OutlinedButton(onClick = {
+                                scope.launch {
+                                    val f = vm.shareableCopy(installedApk, t)
+                                    if (f != null) shareApk(f) else vm.state.value = ExportViewModel.State.Failed("Couldn't copy the APK")
+                                }
+                            }, enabled = !working) { Text("Share") }
+                        }
                     }
                     when (val s = state) {
                         is ExportViewModel.State.Working -> Column {

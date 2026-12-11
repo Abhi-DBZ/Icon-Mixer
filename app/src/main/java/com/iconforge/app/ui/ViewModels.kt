@@ -450,11 +450,12 @@ class ExportViewModel(application: Application, val themeId: Long) : AndroidView
         catch (e: Exception) { State.Failed("Export failed: ${e.message ?: e.javaClass.simpleName}") }
     }
 
-    fun saveApk(file: File, uri: Uri) = viewModelScope.launch {
+    /** [mark]: a fresh build (counts as an export); false for a copy of the installed pack. */
+    fun saveApk(file: File, uri: Uri, mark: Boolean = true) = viewModelScope.launch {
         val ok = withContext(Dispatchers.IO) {
             runCatching { a.contentResolver.openOutputStream(uri, "wt")!!.use { out -> file.inputStream().use { it.copyTo(out) } } }.isSuccess
         }
-        a.repo.markExported(themeId)
+        if (mark) a.repo.markExported(themeId)
         state.value = if (ok) State.Done("APK saved. Share it or install it from your file manager.") else State.Failed("Couldn't save the file")
     }
 
@@ -467,6 +468,19 @@ class ExportViewModel(application: Application, val themeId: Long) : AndroidView
     fun setIconColour(c: Int?) = viewModelScope.launch { a.repo.setIconColour(themeId, c) }
     fun setTile(plate: Int?, glyph: Int?) = viewModelScope.launch { a.repo.setTile(themeId, plate, glyph) }
     fun isInstalled(t: ThemeEntity) = a.exporter.isInstalled(t)
+
+    /** The APK of this theme's installed pack, so it can be saved / shared without building again. */
+    fun installedApk(t: ThemeEntity): File? = runCatching {
+        File(a.packageManager.getApplicationInfo(a.exporter.packageNameFor(t), 0).sourceDir)
+    }.getOrNull()?.takeIf { it.canRead() }
+
+    /** A copy in the app's cache: the share sheet can only hand out files from there. */
+    suspend fun shareableCopy(src: File, t: ThemeEntity): File? = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = File(a.cacheDir, "share").apply { mkdirs() }
+            File(dir, a.exporter.fileName(t.name) + ".apk").also { src.copyTo(it, overwrite = true) }
+        }.getOrNull()
+    }
 
     /** Icon Mixer packs installed on the phone (refreshed when the screen resumes). */
     val installed = MutableStateFlow<List<com.iconforge.app.export.PackExporter.InstalledPack>>(emptyList())
