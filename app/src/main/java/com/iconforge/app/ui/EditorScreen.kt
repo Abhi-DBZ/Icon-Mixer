@@ -20,35 +20,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
-import androidx.compose.material.icons.automirrored.outlined.ViewList
-import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.runtime.CompositionLocalProvider
 import com.iconforge.app.core.IconShape
+import com.iconforge.app.core.IconLook
+import com.iconforge.app.data.isOwn
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.Undo
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Done
-import androidx.compose.material.icons.outlined.FileDownload
-import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.SelectAll
-import androidx.compose.material.icons.outlined.RestartAlt
-import androidx.compose.material.icons.outlined.Category
-import androidx.compose.material.icons.outlined.SwapHoriz
-import androidx.compose.material.icons.outlined.Layers
-import androidx.compose.material.icons.outlined.AddPhotoAlternate
-import androidx.compose.material.icons.outlined.RemoveDone
-import androidx.compose.material.icons.outlined.DoneAll
-import androidx.compose.material.icons.outlined.AutoFixHigh
-import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.DropdownMenu
@@ -106,7 +88,10 @@ fun EditorScreen(main: MainViewModel, nav: NavHostController, themeId: Long, ini
     val filter by vm.filter.collectAsState()
     val query by vm.query.collectAsState()
     val sel by vm.selection.collectAsState()
-    val undo by main.undoLabel.collectAsState()
+    val undos by main.undoLabels.collectAsState()
+    val undo = undos[themeId]
+    val hidden by vm.hiddenSelected.collectAsState()
+    val guesses by vm.guessSelected.collectAsState()
     val packs by main.packs.collectAsState()
     var menu by remember { mutableStateOf(false) }
     var packChooser by remember { mutableStateOf<PackAction?>(null) }
@@ -114,20 +99,24 @@ fun EditorScreen(main: MainViewModel, nav: NavHostController, themeId: Long, ini
     val selecting = sel.isNotEmpty()
     val listView by main.a.settings.editorList.collectAsState()
     val shape = IconShape.of(theme?.iconShape)
-    val fgScale = theme?.iconScale ?: 1f
     var shapeDialog by remember { mutableStateOf(false) }
     var autoFill by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    androidx.activity.compose.BackHandler(enabled = selecting) { vm.clearSelection() }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    if (selecting) IconButton(onClick = vm::clearSelection) { Icon(Icons.Outlined.Close, "Clear selection") }
-                    else IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") }
+                    if (selecting) IconButton(onClick = vm::clearSelection) { Icon(AppIcons.Close, "Clear selection") }
+                    else IconButton(onClick = { nav.popBackStack() }) { Icon(AppIcons.ArrowBack, "Back") }
                 },
                 title = {
-                    if (selecting) Text("${sel.size} selected")
+                    if (selecting) Column {
+                        Text("${sel.size} selected", style = MaterialTheme.typography.titleLarge)
+                        if (hidden > 0) Text(if (hidden == 1) "1 of them is not shown" else "$hidden of them are not shown",
+                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     else Column {
                         Text(theme?.name ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.titleLarge)
@@ -139,15 +128,15 @@ fun EditorScreen(main: MainViewModel, nav: NavHostController, themeId: Long, ini
                 },
                 actions = {
                     if (selecting) {
-                        IconButton(onClick = vm::selectAllVisible) { Icon(Icons.Outlined.SelectAll, "Select all") }
+                        IconButton(onClick = vm::selectAllVisible) { Icon(AppIcons.SelectAll, "Select all") }
                     } else {
                         IconButton(onClick = { main.a.settings.setEditorList(!listView) }) {
-                            Icon(if (listView) Icons.Outlined.GridView else Icons.AutoMirrored.Outlined.ViewList,
+                            Icon(if (listView) AppIcons.Grid else AppIcons.List,
                                 if (listView) "Grid view" else "List view")
                         }
-                        IconButton(onClick = main::undo, enabled = undo != null) { Icon(Icons.AutoMirrored.Outlined.Undo, "Undo ${undo ?: ""}") }
+                        IconButton(onClick = { main.undo(themeId) }, enabled = undo != null) { Icon(AppIcons.Undo, "Undo ${undo ?: ""}") }
                         Box {
-                            IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
+                            IconButton(onClick = { menu = true }) { Icon(AppIcons.MoreVert, "More") }
                             DropdownMenu(menu, { menu = false }) {
                                 // Grouped: go somewhere · auto-fill · whole-theme packs and look · selection · reset.
                                 @Composable
@@ -159,20 +148,20 @@ fun EditorScreen(main: MainViewModel, nav: NavHostController, themeId: Long, ini
                                         onClick = { menu = false; onClick() },
                                     )
                                 }
-                                entry("Export…", Icons.Outlined.FileDownload) { nav.navigate(Routes.export(themeId)) }
-                                entry("Preview on home screen", Icons.Outlined.Visibility) { nav.navigate(Routes.preview(themeId)) }
+                                entry("Export…", AppIcons.Download) { nav.navigate(Routes.export(themeId)) }
+                                entry("Preview on home screen", AppIcons.Visibility) { nav.navigate(Routes.preview(themeId)) }
                                 androidx.compose.material3.HorizontalDivider()
-                                entry("Auto-fill missing…", Icons.Outlined.AutoFixHigh) { autoFill = true }
-                                if ((counts[EditorViewModel.Filter.REVIEW] ?: 0) > 0) entry("Keep all auto-filled", Icons.Outlined.DoneAll) { main.acceptAll(themeId) }
-                                entry("Remove auto-filled icons", Icons.Outlined.RemoveDone) { main.removeAutoFilled(themeId) }
+                                entry("Auto-fill missing…", AppIcons.AutoFix) { autoFill = true }
+                                if ((counts[EditorViewModel.Filter.REVIEW] ?: 0) > 0) entry("Keep all auto-filled", AppIcons.DoneAll) { main.acceptAll(themeId) }
+                                entry("Remove auto-filled icons", AppIcons.RemoveDone) { main.removeAutoFilled(themeId) }
                                 androidx.compose.material3.HorizontalDivider()
-                                entry("Fill missing from a pack…", Icons.Outlined.AddPhotoAlternate) { packChooser = PackAction.FILL }
-                                entry("Apply a pack to all…", Icons.Outlined.Layers) { packChooser = PackAction.APPLY }
-                                entry("Change base pack…", Icons.Outlined.SwapHoriz) { packChooser = PackAction.BASE }
-                                entry("Icon shape: ${shape.label}…", Icons.Outlined.Category) { shapeDialog = true }
+                                entry("Fill missing from a pack…", AppIcons.AddPhoto) { packChooser = PackAction.FILL }
+                                entry("Apply a pack to all…", AppIcons.Layers) { packChooser = PackAction.APPLY }
+                                entry("Change base pack…", AppIcons.Swap) { packChooser = PackAction.BASE }
+                                entry("Icon shape: ${shape.label}…", AppIcons.Category) { shapeDialog = true }
                                 androidx.compose.material3.HorizontalDivider()
-                                entry("Select all shown", Icons.Outlined.SelectAll) { vm.selectAllVisible() }
-                                entry("Reset entire theme", Icons.Outlined.RestartAlt, red = true) { confirmReset = true }
+                                entry("Select all shown", AppIcons.SelectAll) { vm.selectAllVisible() }
+                                entry("Reset entire theme", AppIcons.Reset, red = true) { confirmReset = true }
                             }
                         }
                     }
@@ -183,33 +172,31 @@ fun EditorScreen(main: MainViewModel, nav: NavHostController, themeId: Long, ini
             if (selecting) {
                 var selMenu by remember { mutableStateOf(false) }
                 BottomAppBar {
-                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        TextButton(onClick = { nav.navigate(Routes.picker(themeId, sel)) }) { Text("Pick icon") }
-                        TextButton(onClick = { packChooser = PackAction.SELECTED }) { Text("From pack…") }
-                        if (rows.any { it.app.componentKey in sel && it.mapping?.isGuess == true }) {
-                            TextButton(onClick = vm::accept) { Text("Keep") }
+                    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        PickerAction(AppIcons.ImageSearch, "Pick icon") { nav.navigate(Routes.picker(themeId, sel)) }
+                        PickerAction(AppIcons.Layers, "From pack") { packChooser = PackAction.SELECTED }
+                        if (guesses) PickerAction(AppIcons.Check, "Keep") { vm.accept() }
+                        else PickerAction(AppIcons.Original, "Original") { vm.keepOriginal() }
+                        PickerAction(AppIcons.AutoFix, "Generate") {
+                            scope.launch {
+                                val p = stylePackFor(main, themeId)
+                                if (p != null) vm.generate(p) else packChooser = PackAction.STYLE
+                            }
                         }
-                        TextButton(onClick = vm::keepOriginal) { Text("Original") }
-                    }
-                    Box {
-                        IconButton(onClick = { selMenu = true }) { Icon(Icons.Outlined.MoreVert, "More bulk actions") }
+                        Box {
+                        PickerAction(AppIcons.MoreHoriz, "More") { selMenu = true }
                         DropdownMenu(selMenu, { selMenu = false }) {
-                            DropdownMenuItem(text = { Text("Generate in pack style") }, onClick = {
-                                selMenu = false
-                                scope.launch {
-                                    val p = stylePackFor(main, themeId)
-                                    if (p != null) vm.generate(p) else main.say("No icon pack to take a style from")
-                                }
-                            })
+                            if (guesses) DropdownMenuItem(text = { Text("Use the original icons") }, onClick = { selMenu = false; vm.keepOriginal() })
                             DropdownMenuItem(text = { Text("Reset to base pack") }, onClick = { selMenu = false; vm.reset() })
                             DropdownMenuItem(text = { Text("Remove icons") }, onClick = { selMenu = false; vm.clearIcons() })
+                        }
                         }
                     }
                 }
             }
         },
     ) { pad ->
-      CompositionLocalProvider(LocalIconShape provides shape, LocalIconScale provides fgScale, LocalIconTile provides com.iconforge.app.core.FlatTile.of(theme)) {
+      CompositionLocalProvider(LocalIconLook provides IconLook.of(theme)) {
         Column(Modifier.fillMaxSize().padding(pad)) {
             SearchField(query, { vm.query.value = it }, "Search apps", Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
@@ -218,6 +205,14 @@ fun EditorScreen(main: MainViewModel, nav: NavHostController, themeId: Long, ini
                     val n = counts[f] ?: 0
                     if (f == EditorViewModel.Filter.NEW && n == 0 && filter != f) return@forEach
                     FilterChip(filter == f, { vm.filter.value = f }, { Text("${f.label} · $n") })
+                }
+            }
+            if (filter == EditorViewModel.Filter.MISSING && rows.isNotEmpty() && !selecting) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Hold an icon to select several", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f))
+                    TextButton(onClick = { nav.navigate(Routes.fix(themeId)) }) { Text("Fix one by one") }
                 }
             }
             if (filter == EditorViewModel.Filter.REVIEW && rows.isNotEmpty()) {
@@ -231,7 +226,7 @@ fun EditorScreen(main: MainViewModel, nav: NavHostController, themeId: Long, ini
             }
             if (rows.isEmpty()) {
                 if (filter == EditorViewModel.Filter.MISSING && query.isBlank()) {
-                    EmptyState(Icons.Outlined.CheckCircle, "Every app has an icon",
+                    EmptyState(AppIcons.CheckCircle, "Every app has an icon",
                         "This theme covers all your apps. Export it to use it in your launcher.") {
                         TextButton(onClick = { nav.navigate(Routes.export(themeId)) }) { Text("Export") }
                     }
@@ -270,8 +265,9 @@ fun EditorScreen(main: MainViewModel, nav: NavHostController, themeId: Long, ini
                 PackAction.FILL -> main.fillMissing(themeId, pack.packageName)
                 PackAction.APPLY -> main.applyPack(themeId, pack.packageName)
                 PackAction.BASE -> main.setBasePack(themeId, pack.packageName)
+                PackAction.STYLE -> vm.generate(pack.packageName)
                 PackAction.SELECTED -> vm.fromPack(pack.packageName) { n ->
-                    main.say(if (n == 0) "${pack.label} has no icons for those apps" else "$n icons from ${pack.label}")
+                    main.say(if (n == 0) "${pack.label} has no icons for those apps" else "$n ${if (n == 1) "icon" else "icons"} from ${pack.label}")
                 }
             }
         }
@@ -286,16 +282,19 @@ fun EditorScreen(main: MainViewModel, nav: NavHostController, themeId: Long, ini
 }
 
 enum class PackAction(val title: String) {
-    FILL("Fill missing icons from"), APPLY("Apply icons from"), BASE("Base pack"), SELECTED("Icons for selected apps from")
+    FILL("Fill missing icons from"), APPLY("Apply icons from"), BASE("Base pack"), SELECTED("Icons for selected apps from"),
+    STYLE("Copy the style of")
 }
 
 @Composable
-private fun PackChooserDialog(action: PackAction, packs: List<IconPackEntity>, onDismiss: () -> Unit, onPick: (IconPackEntity) -> Unit) {
+internal fun PackChooserDialog(action: PackAction, all: List<IconPackEntity>, onDismiss: () -> Unit, onPick: (IconPackEntity) -> Unit) {
+    // A pack made here copies other packs, so it has no style of its own to offer.
+    val packs = if (action == PackAction.STYLE || action == PackAction.BASE) all.filterNot { it.isOwn } else all
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(action.title) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (packs.isEmpty()) Text("No icon packs installed.")
                 packs.forEach { p ->
                     Row(
@@ -307,7 +306,7 @@ private fun PackChooserDialog(action: PackAction, packs: List<IconPackEntity>, o
                         Gap(w = 12.dp)
                         Column {
                             Text(p.label)
-                            Text("${p.totalIcons} icons", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("${p.totalIcons} icons" + if (p.isOwn) " · made with Icon Mixer" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -344,14 +343,14 @@ private fun EditorGridCell(r: AppRow, picked: Boolean, onClick: () -> Unit, onLo
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box {
-            if (r.mapping == null) MissingSlot(52.dp) else IconImage(IconSrc.of(r.mapping, r.app), 52.dp)
+            if (r.mapping == null) MissingSlot(52.dp) else ThemedIcon(r, 52.dp)
             // Original icon as a small badge with a surface halo so it separates cleanly.
             Box(
                 Modifier.align(Alignment.BottomEnd).offset(x = 2.dp, y = 2.dp)
                     .size(22.dp).clip(CircleShape).background(cellBg).padding(1.5.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                IconImage(IconSrc.original(r.app), 19.dp, shape = IconShape.DEFAULT, tile = null)
+                IconImage(IconSrc.original(r.app), 19.dp, look = IconLook.PLAIN)
             }
             if (picked) SelectedTick(Modifier.align(Alignment.TopStart))
         }
@@ -376,12 +375,12 @@ private fun EditorListRow(r: AppRow, picked: Boolean, onClick: () -> Unit, onLon
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box {
-            IconImage(IconSrc.original(r.app), 40.dp, shape = IconShape.DEFAULT, tile = null)
+            IconImage(IconSrc.original(r.app), 40.dp, look = IconLook.PLAIN)
             if (picked) SelectedTick(Modifier.align(Alignment.TopStart))
         }
-        Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.padding(horizontal = 8.dp).size(16.dp),
+        Icon(AppIcons.ArrowForward, null, Modifier.padding(horizontal = 8.dp).size(16.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (r.mapping == null) MissingSlot(40.dp) else IconImage(IconSrc.of(r.mapping, r.app), 40.dp)
+        if (r.mapping == null) MissingSlot(40.dp) else ThemedIcon(r, 40.dp)
         Gap(w = 14.dp)
         Column(Modifier.weight(1f)) {
             Text(r.app.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -393,7 +392,15 @@ private fun EditorListRow(r: AppRow, picked: Boolean, onClick: () -> Unit, onLon
     }
 }
 
+/** The app's icon in the theme, on a plate when its pack is all white (or black) and would not be seen. */
 @Composable
-private fun SelectedTick(modifier: Modifier) = Icon(Icons.Outlined.Done, null,
+private fun ThemedIcon(r: AppRow, size: androidx.compose.ui.unit.Dp) {
+    val m = r.mapping
+    val plate = if (m?.source == Source.PACK && m.bgColor == null) packPlate(m.iconPack, LocalIconLook.current) else null
+    OnPlate(plate, size) { IconImage(IconSrc.of(m, r.app), if (plate == null) size else size * 0.8f) }
+}
+
+@Composable
+private fun SelectedTick(modifier: Modifier) = Icon(AppIcons.Check, null,
     modifier.size(20.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).padding(2.dp),
     tint = MaterialTheme.colorScheme.onPrimary)

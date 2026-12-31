@@ -2,7 +2,6 @@ package com.iconforge.app.ui
 
 import android.app.Application
 import android.graphics.Bitmap
-import android.graphics.ImageDecoder
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -15,6 +14,10 @@ import com.iconforge.app.data.InstalledApp
 import com.iconforge.app.data.MappingEntity
 import com.iconforge.app.data.Source
 import com.iconforge.app.data.ThemeEntity
+import com.iconforge.app.data.isGone
+import com.iconforge.app.data.isOwn
+import com.iconforge.app.export.PackBuild
+import com.iconforge.app.export.PackBuilds
 import java.io.File
 import java.io.FileOutputStream
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +29,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
@@ -43,25 +47,51 @@ data class AppRow(val app: InstalledApp, val mapping: MappingEntity?)
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     val a = application as IconForgeApp
     private val repo = a.repo
+    private val _scanned = MutableStateFlow(false)
 
     val themes = a.db.themes().observe().state(this, emptyList())
     val apps = a.db.apps().observe().state(this, emptyList())
-    val packs = a.db.packs().observe().state(this, emptyList())
-    val undoLabel = repo.undoLabel
+    /** Installed packs A-Z; the ones exported by Icon Mixer itself come last. */
+    val packs = a.db.packs().observe().map { l -> l.sortedBy { it.isOwn } }.state(this, emptyList())
+    val undoLabels = repo.undoLabels
     val undoable = repo.undoable
 
     val activeTheme: StateFlow<ThemeEntity?> = combine(themes, a.settings.activeTheme) { list, id ->
         list.firstOrNull { it.id == id } ?: list.firstOrNull()
     }.state(this, null)
 
-    val activeMappings: StateFlow<Map<String, MappingEntity>> = activeTheme
+    private val allActiveMappings = activeTheme
         .flatMapLatest { t -> if (t == null) flowOf(emptyList()) else a.db.mappings().observe(t.id) }
-        .map { list -> list.associateBy { it.componentKey } }
-        .state(this, emptyMap())
+        .state(this, emptyList())
+
+    /** The active theme's icons that can be drawn (without those of an uninstalled pack). */
+    val activeMappings: StateFlow<Map<String, MappingEntity>> = combine(allActiveMappings, a.db.packs().observe()) { list, packs ->
+        val here = packs.map { it.packageName }.toSet()
+        list.filterNot { it.isGone(here) }.associateBy { it.componentKey }
+    }.state(this, emptyMap())
+
+    /** Apps of the active theme whose icon pack was uninstalled. */
+    val activeGone: StateFlow<Int> = combine(allActiveMappings, a.db.packs().observe(), apps) { list, packs, apps ->
+        val here = packs.map { it.packageName }.toSet(); val keys = apps.map { it.componentKey }.toSet()
+        if (here.isEmpty() && !_scanned.value) 0 else list.count { it.isGone(here) && it.componentKey in keys }
+    }.state(this, 0)
 
     val activeCoverage: StateFlow<Coverage> = combine(apps, activeMappings) { apps, maps ->
         Coverage(apps.size, apps.count { it.componentKey in maps })
     }.state(this, Coverage(0, 0))
+
+    /** After an update of the theme's pack: how many apps it can now give an icon. */
+    val packOffer: StateFlow<Int> = combine(activeTheme, a.settings.updatedPacks, activeMappings) { t, updated, _ -> t to updated }
+        .mapLatest { (t, updated) -> if (t?.basePack == null || t.basePack !in updated) 0 else repo.packOffer(t.id) }
+        .flowOn(Dispatchers.Default).state(this, 0)
+
+    fun takeOffer(t: ThemeEntity) = work("Matching icons…") {
+        val n = repo.addOffered(t.id)
+        t.basePack?.let { a.settings.setPackUpdated(it, false) }
+        say(if (n == 1) "1 icon added" else "$n icons added", "Undo") { undo(t.id) }
+    }
+
+    fun dismissOffer(t: ThemeEntity) { t.basePack?.let { a.settings.setPackUpdated(it, false) } }
 
     private val _busy = MutableStateFlow<String?>(null)
     val busy: StateFlow<String?> = _busy
@@ -70,7 +100,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _messages = MutableSharedFlow<UiMsg>(extraBufferCapacity = 8)
     val messages: SharedFlow<UiMsg> = _messages
-    private val _scanned = MutableStateFlow(false)
     val scanned: StateFlow<Boolean> = _scanned
 
     init { refresh(first = true) }
@@ -91,7 +120,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _showUpdateSheet = MutableStateFlow(false)
     val showUpdateSheet: StateFlow<Boolean> = _showUpdateSheet
-    private var shownUpdateVersion: String? = null
 
     // Must come after _update: Kotlin runs initialisers top to bottom, and the check
     // starts immediately (it crashed 1.10 on first launch when this ran earlier).
@@ -122,8 +150,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val r = com.iconforge.app.core.Updater.latest()
             a.settings.lastUpdateCheck = System.currentTimeMillis()
             if (r != null && com.iconforge.app.core.Updater.isNewer(r.version, appVersion)) {
-                if (manual || shownUpdateVersion != r.version) {
-                    shownUpdateVersion = r.version
+                // By itself only once per version; the line on Home stays until it's installed.
+                if (manual || a.settings.shownUpdate != r.version) {
+                    a.settings.shownUpdate = r.version
                     _showUpdateSheet.value = true
                 }
                 Update.Available(r)
@@ -165,8 +194,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refresh(first: Boolean = false) = work(if (first) "Scanning apps and icon packs…" else "Refreshing…") {
         withContext(Dispatchers.IO) {
-            val packs = repo.syncPacks()
-            val r = repo.syncApps()
+            val r = a.syncNow(notify = false)
+            val packs = a.db.packs().all()
             if (!first) say("${apps.value.size} apps · ${packs.size} icon packs" + if (r.newApps.isNotEmpty()) " · ${r.newApps.size} new" else "")
         }
         _scanned.value = true
@@ -174,11 +203,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** On resume: pick up installs/uninstalls silently. */
     fun refreshQuietly() = viewModelScope.launch(Dispatchers.IO) {
-        runCatching { repo.syncPacks(); repo.syncApps() }
+        runCatching { a.syncNow(notify = false) }
     }
 
     /** System uninstall screen for any app (icon packs); refreshQuietly picks up the change on return. */
     fun uninstall(pkg: String) = a.exporter.uninstall(pkg)
+
+    /** Themes that use a pack, with how many icons they take from it. */
+    suspend fun packUsage(pkg: String) = repo.packUsage(pkg)
+
+    /** Keeps copies of the pack's icons in the themes that use them, then uninstalls it. */
+    fun keepAndUninstall(pkg: String) = work("Saving icons…") {
+        val n = withContext(Dispatchers.Default) {
+            repo.keepCopies(pkg) { t, src -> a.icons.standIn(src, 256, com.iconforge.app.core.IconLook.of(t)) }
+        }
+        say("$n icons kept as pictures")
+        uninstall(pkg)
+    }
 
     fun setActive(id: Long) = a.settings.setActiveTheme(id)
 
@@ -201,19 +242,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch { repo.restore(gone) }
         }
     }
-    fun setIconShape(id: Long, shape: String) = work(null) { repo.setIconShape(id, shape) }
-    fun setBasePack(id: Long, pack: String?) = work(null) { repo.setBasePack(id, pack) }
+    fun setIconShape(id: Long, shape: String) = work(null) { repo.setOptions(id) { it.copy(iconShape = shape) } }
+
+    fun setBasePack(id: Long, pack: String) = work(null) {
+        val old = a.db.themes().get(id) ?: return@work
+        repo.setBasePack(id, pack)
+        val label = packs.value.firstOrNull { it.packageName == pack }?.label ?: "that pack"
+        say("New apps and Auto-fill now use $label", "Undo") {
+            viewModelScope.launch { repo.setBasePack(id, old.basePack, old.basePinned) }
+        }
+    }
 
     fun fillMissing(themeId: Long, pack: String) = work("Matching icons…") {
         val n = repo.autoMatch(themeId, pack, onlyMissing = true)
-        say(if (n == 0) "No extra matches in that pack" else "$n more apps themed")
+        if (n == 0) say("No extra matches in that pack") else say("$n more apps themed", "Undo") { undo(themeId) }
     }
 
     fun applyPack(themeId: Long, pack: String) = work("Matching icons…") {
-        val n = repo.autoMatch(themeId, pack, onlyMissing = false)
-        repo.setBasePack(themeId, pack)
+        val n = repo.applyPack(themeId, pack)
         val c = repo.coverage(themeId)
-        say("$n icons applied · coverage ${c.percent}%")
+        say("$n icons applied · coverage ${c.percent}%", "Undo") { undo(themeId) }
     }
 
     /** One tap towards 100% (see ThemeRepository.smartFill). */
@@ -221,34 +269,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val r = repo.smartFill(themeId, guesses, generate, otherPacks)
         val c = repo.coverage(themeId)
         if (r.total == 0) say("Nothing more to fill")
-        else say("${r.matched} matched · ${r.guessed} guessed · ${r.generated} generated — coverage ${c.percent}%", "Undo") { undo() }
+        else say("${r.matched} matched · ${r.guessed} guessed · ${r.generated} generated · coverage ${c.percent}%", "Undo") { undo(themeId) }
         onDone(r.guessed + r.generated)
     }
 
     /** Lasting "go back": removes everything Auto-fill added that wasn't kept or changed. */
     fun removeAutoFilled(themeId: Long) = work(null) {
         val n = repo.removeAutoFilled(themeId)
-        if (n == 0) say("No auto-filled icons to remove") else say("Removed $n auto-filled icons", "Undo") { undo() }
+        if (n == 0) say("No auto-filled icons to remove") else say("Removed $n auto-filled icons", "Undo") { undo(themeId) }
     }
 
-    fun acceptAll(themeId: Long) = work(null) { repo.acceptAll(themeId); say("All auto-filled icons kept") }
+    fun acceptAll(themeId: Long) = work(null) { repo.acceptAll(themeId); say("All auto-filled icons kept", "Undo") { undo(themeId) } }
 
-    /** Rebuild the installed pack now (silent update where Android allows it). */
-    fun updatePackNow(themeId: Long) {
+    /** A pack update waiting for an answer: theme id and how many icons it would take away. */
+    val askGone = MutableStateFlow<Pair<Long, Int>?>(null)
+
+    /** Rebuild the installed pack now (silent update where Android allows it); asks first when icons would be lost. */
+    fun updatePackNow(themeId: Long, evenIfGone: Boolean = false) = work(null) {
+        val gone = repo.goneKeys(themeId).size
+        if (gone > 0 && !evenIfGone) { askGone.value = themeId to gone; return@work }
+        if (gone > 0) repo.dropGone(themeId)
         com.iconforge.app.PackUpdateWorker.enqueue(a, themeId)
-        say("Updating your icon pack in the background…")
     }
+
+    val builds: StateFlow<Map<Long, PackBuild>> = PackBuilds.all
 
     /** ZIP backup ready to hand to the share sheet. */
     fun shareTheme(themeId: Long, onReady: (File) -> Unit) = work("Preparing to share…") {
         onReady(a.exporter.shareZip(themeId))
     }
 
+    /** Apps without a drawable icon in the theme, A-Z (for going through them one by one). */
+    suspend fun missingKeys(themeId: Long): List<String> {
+        val here = a.db.packs().all().map { it.packageName }.toSet()
+        val have = a.db.mappings().forTheme(themeId).filterNot { it.isGone(here) }.map { it.componentKey }.toSet()
+        return a.db.apps().all().filter { it.componentKey !in have }.sortedBy { it.label.lowercase() }.map { it.componentKey }
+    }
+
     fun isPackInstalled(t: ThemeEntity) = a.exporter.isInstalled(t)
+    /** The theme has changes the installed pack doesn't have yet. */
+    fun isWaiting(t: ThemeEntity) = a.exporter.isWaiting(t)
 
-    fun resetTheme(themeId: Long) = work("Resetting…") { repo.resetTheme(themeId); say("Theme reset to base pack") }
+    fun resetTheme(themeId: Long) = work("Resetting…") {
+        repo.resetTheme(themeId); say("Theme reset to its icon pack", "Undo") { undo(themeId) }
+    }
 
-    fun undo() = work(null) { repo.undo()?.let { say("Undone: $it") } }
+    fun undo(themeId: Long) = work(null) { repo.undo(themeId)?.let { say("Undone: $it") } }
 
     fun import(uri: Uri, onDone: (Long) -> Unit = {}) = work("Importing…") {
         val id = a.exporter.import(uri)
@@ -275,7 +341,10 @@ class EditorViewModel(application: Application, val themeId: Long) : AndroidView
     val selection = MutableStateFlow<Set<String>>(emptySet())
 
     val theme = a.db.themes().observe(themeId).state(this, null)
-    private val maps = a.db.mappings().observe(themeId).map { l -> l.associateBy { it.componentKey } }
+    private val maps = combine(a.db.mappings().observe(themeId), a.db.packs().observe()) { l, packs ->
+        val here = packs.map { it.packageName }.toSet()
+        l.filterNot { it.isGone(here) }.associateBy { it.componentKey }
+    }
     private val all = combine(a.db.apps().observe(), maps) { apps, m -> apps.map { AppRow(it, m[it.componentKey]) } }
 
     val counts: StateFlow<Map<Filter, Int>> = all.map { rows -> Filter.entries.associateWith { f -> rows.count { matches(it, f) } } }
@@ -300,7 +369,14 @@ class EditorViewModel(application: Application, val themeId: Long) : AndroidView
     fun selectAllVisible() { selection.value = rows.value.map { it.app.componentKey }.toSet() }
     fun clearSelection() { selection.value = emptySet() }
 
-    private fun selected(): List<InstalledApp> = rows.value.map { it.app }.filter { it.componentKey in selection.value }
+    /** Selected apps the current filter or search hides; every action still changes them. */
+    val hiddenSelected: StateFlow<Int> = combine(rows, selection) { r, s -> s.size - r.count { it.app.componentKey in s } }.state(this, 0)
+    /** Some selected icons are guesses that can be kept. */
+    val guessSelected: StateFlow<Boolean> = combine(all, selection) { r, s -> r.any { it.app.componentKey in s && it.mapping?.isGuess == true } }
+        .state(this, false)
+
+    /** Every selected app, also those a filter hides now. */
+    private suspend fun selected(): List<InstalledApp> = selection.value.let { s -> a.db.apps().all().filter { it.componentKey in s } }
 
     fun keepOriginal() = viewModelScope.launch { a.repo.assign(themeId, selected(), Source.ORIGINAL); clearSelection() }
     fun accept() = viewModelScope.launch { a.repo.accept(themeId, selection.value.toList()); clearSelection() }
@@ -325,7 +401,7 @@ class PickerViewModel(application: Application, val themeId: Long, val keys: Lis
         .state(this, emptyList())
     val mapping: StateFlow<MappingEntity?> = a.db.mappings().observe(themeId)
         .map { l -> l.firstOrNull { it.componentKey == keys.firstOrNull() } }.state(this, null)
-    val packs = a.db.packs().observe().state(this, emptyList())
+    val packs = a.db.packs().observe().map { l -> l.sortedBy { it.isOwn } }.state(this, emptyList())
     val theme = a.db.themes().observe(themeId).state(this, null)
 
     val selectedPack = MutableStateFlow<String?>(null)
@@ -335,15 +411,14 @@ class PickerViewModel(application: Application, val themeId: Long, val keys: Lis
 
     val loaded: StateFlow<LoadedPack?> = selectedPack.mapLatest { p -> p?.let { a.packs.load(it) } }.state(this, null)
 
-    /** Icons of the selected pack: category → search → A–Z by readable name. */
-    val icons: StateFlow<List<String>> = combine(loaded, query, category) { p, q, cat ->
-        val base = p?.let { pk -> cat?.let { pk.categories[it] } ?: pk.icons } ?: emptyList()
-        val qq = com.iconforge.app.core.IconNames.squash(q)
-        val hits = if (qq.isEmpty()) base else base.filter {
-            com.iconforge.app.core.IconNames.squash(it).contains(qq) || com.iconforge.app.core.IconNames.squash(com.iconforge.app.core.IconNames.pretty(it)).contains(qq)
-        }
-        hits.sortedBy { com.iconforge.app.core.IconNames.pretty(it).lowercase() }
-    }.state(this, emptyList())
+    /** Icons of the selected pack: category → search, best match first (A–Z when browsing). */
+    val icons: StateFlow<List<String>> = combine(loaded, query, category) { p, q, cat -> Triple(p, q, cat) }
+        .mapLatest { (p, q, cat) -> p?.search(q, cat) ?: emptyList() }
+        .flowOn(Dispatchers.Default)                      // big packs have 15,000 icons: never on the screen's thread
+        .state(this, emptyList())
+    val tone: StateFlow<com.iconforge.app.core.PackTone> = selectedPack
+        .mapLatest { p -> p?.let { a.icons.packTone(it) } ?: com.iconforge.app.core.PackTone.MIXED }
+        .state(this, com.iconforge.app.core.PackTone.MIXED)
 
     /** Name-based guesses in the selected pack. */
     val suggestions: StateFlow<List<String>> = combine(loaded, targets) { p, t ->
@@ -354,7 +429,7 @@ class PickerViewModel(application: Application, val themeId: Long, val keys: Lis
     /** Icons other installed packs map to this exact app. */
     val exactMatches: StateFlow<List<Match>> = combine(packs, targets) { ps, t ->
         val app = t.firstOrNull() ?: return@combine emptyList()
-        ps.mapNotNull { pe -> a.packs.load(pe.packageName)?.match(app.packageName, app.activityName)?.let { Match(pe, it) } }
+        ps.filterNot { it.isOwn }.mapNotNull { pe -> a.packs.load(pe.packageName)?.match(app.packageName, app.activityName)?.let { Match(pe, it) } }
     }.state(this, emptyList())
 
     /** A few of the theme's existing icons, to preview the new one next to. */
@@ -367,7 +442,8 @@ class PickerViewModel(application: Application, val themeId: Long, val keys: Lis
             val ps = a.db.packs().all()
             // Open on the theme's own pack (the one its icons come from), not the first alphabetically.
             val own = a.repo.themePack(themeId)
-            selectedPack.value = own?.takeIf { b -> ps.any { it.packageName == b } } ?: ps.firstOrNull()?.packageName
+            selectedPack.value = own?.takeIf { b -> ps.any { it.packageName == b } }
+                ?: (ps.filterNot { it.isOwn }.ifEmpty { ps }).minByOrNull { it.label.lowercase() }?.packageName
         }
     }
 
@@ -380,30 +456,25 @@ class PickerViewModel(application: Application, val themeId: Long, val keys: Lis
     /** "Generate" always uses the theme's own pack, so the theme keeps one look. */
     suspend fun stylePack(): String? = a.repo.themePack(themeId)
 
-    fun generate(done: () -> Unit) = viewModelScope.launch {
-        val p = stylePack() ?: return@launch
-        a.repo.generate(themeId, targets.value, p); done()
+    /** [stylePack]: the pack whose look is copied. */
+    fun generate(stylePack: String, done: () -> Unit) = viewModelScope.launch {
+        a.repo.generate(themeId, targets.value, stylePack); done()
     }
 
-    fun setAdjust(scale: Float, bg: Int?) = viewModelScope.launch {
-        keys.forEach { a.repo.setAdjust(themeId, it, scale, bg) }
-    }
+    fun setAdjust(scale: Float, bg: Int?) = viewModelScope.launch { a.repo.setAdjust(themeId, keys, scale, bg) }
 
     fun clear(done: () -> Unit) = viewModelScope.launch { a.repo.clear(themeId, keys); done() }
 
-    fun useImage(uri: Uri, done: (Boolean) -> Unit) = viewModelScope.launch {
+    /** A picture from the gallery, small enough to move and zoom before it's used; null = unreadable. */
+    suspend fun openImage(uri: Uri): Bitmap? = withContext(Dispatchers.IO) { runCatching { decodeImage(a, uri, 1280) }.getOrNull() }
+
+    /** Uses the square [side] x [side] at ([x], [y]) of [bmp] as the icon. */
+    fun useImage(bmp: Bitmap, x: Int, y: Int, side: Int, done: (Boolean) -> Unit) = viewModelScope.launch {
         val path = withContext(Dispatchers.IO) {
             runCatching {
-                val src = ImageDecoder.createSource(a.contentResolver, uri)
-                val bmp = ImageDecoder.decodeBitmap(src) { d, info, _ ->
-                    val s = minOf(info.size.width, info.size.height)
-                    if (s > 512) d.setTargetSampleSize(s / 512)
-                    d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                }
-                // centre-crop to a square, 256 px
-                val side = minOf(bmp.width, bmp.height)
-                val sq = Bitmap.createBitmap(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side)
-                val scaled = Bitmap.createScaledBitmap(sq, 256, 256, true)
+                val s = side.coerceIn(1, minOf(bmp.width, bmp.height))
+                val cut = Bitmap.createBitmap(bmp, x.coerceIn(0, bmp.width - s), y.coerceIn(0, bmp.height - s), s, s)
+                val scaled = Bitmap.createScaledBitmap(cut, 384, 384, true)
                 val dir = File(a.repo.customDir, "t$themeId").apply { mkdirs() }
                 val f = File(dir, "img_${System.currentTimeMillis()}.png")
                 FileOutputStream(f).use { scaled.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -415,58 +486,64 @@ class PickerViewModel(application: Application, val themeId: Long, val keys: Lis
     }
 }
 
-/** Export screen: build/install/save the APK, or write a ZIP. */
+/** Reads a picture with its longest side at most about [max] px. */
+private fun decodeImage(ctx: android.content.Context, uri: Uri, max: Int): Bitmap {
+    if (android.os.Build.VERSION.SDK_INT >= 28) {
+        val src = android.graphics.ImageDecoder.createSource(ctx.contentResolver, uri)
+        return android.graphics.ImageDecoder.decodeBitmap(src) { d, info, _ ->
+            val long = maxOf(info.size.width, info.size.height)
+            if (long > max) d.setTargetSampleSize((long + max - 1) / max)
+            d.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+    }
+    // Android 8 has no ImageDecoder.
+    val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    ctx.contentResolver.openInputStream(uri)!!.use { android.graphics.BitmapFactory.decodeStream(it, null, o) }
+    o.inJustDecodeBounds = false; o.inSampleSize = 1
+    while (maxOf(o.outWidth, o.outHeight) / o.inSampleSize > max) o.inSampleSize *= 2
+    return ctx.contentResolver.openInputStream(uri)!!.use { android.graphics.BitmapFactory.decodeStream(it, null, o) }!!
+}
+
+/** Export screen: build/install/save the APK, or write a ZIP. The work runs outside the screen, so leaving it stops nothing. */
+@OptIn(ExperimentalCoroutinesApi::class)
 class ExportViewModel(application: Application, val themeId: Long) : AndroidViewModel(application) {
     private val a = application as IconForgeApp
 
-    sealed interface State {
-        data object Idle : State
-        data class Working(val progress: Float, val text: String) : State
-        data class ApkReady(val file: File) : State
-        data class Done(val text: String) : State
-        data class Failed(val text: String) : State
-    }
-
-    val state = MutableStateFlow<State>(State.Idle)
+    val build: StateFlow<PackBuild> = PackBuilds.all.map { it[themeId] ?: PackBuild() }
+        .state(this, PackBuilds.all.value[themeId] ?: PackBuild())
     val theme = a.db.themes().observe(themeId).state(this, null)
-    val settings = a.settings
+    /** Icons that would be left out because their pack was uninstalled. */
+    val gone: StateFlow<Int> = combine(a.db.mappings().observe(themeId), a.db.packs().observe()) { _, _ -> }
+        .mapLatest { a.repo.goneKeys(themeId).size }.state(this, 0)
 
-    private fun progress(p: Float, t: String) { state.value = State.Working(p, t) }
+    fun buildAndInstall() = com.iconforge.app.PackUpdateWorker.enqueue(a, themeId, silent = false)
 
-    fun buildApk(onReady: ((File) -> Unit)? = null) = viewModelScope.launch {
-        progress(0f, "Starting")
-        state.value = try {
-            val file = a.exporter.buildApk(themeId, ::progress)
-            onReady?.invoke(file)
-            State.ApkReady(file)
-        } catch (e: Exception) {
-            State.Failed("Export failed: ${e.message ?: e.javaClass.simpleName}")
-        }
+    fun exportZip(uri: Uri) = a.scope.launch {
+        val file = build.value.file
+        PackBuilds.start(themeId, "Starting")
+        PackBuilds.set(themeId) { it.copy(file = file) }          // a pack built before stays ready
+        try {
+            a.exporter.exportZip(themeId, uri) { p, t -> PackBuilds.progress(themeId, p, t) }
+            PackBuilds.say(themeId, "ZIP backup saved")
+        } catch (e: Throwable) { PackBuilds.say(themeId, "Backup failed: ${e.message ?: e.javaClass.simpleName}", failed = true) }
     }
 
-    fun exportZip(uri: Uri) = viewModelScope.launch {
-        progress(0f, "Starting")
-        state.value = try { a.exporter.exportZip(themeId, uri, ::progress); State.Done("ZIP backup saved") }
-        catch (e: Exception) { State.Failed("Export failed: ${e.message ?: e.javaClass.simpleName}") }
-    }
-
-    /** [mark]: a fresh build (counts as an export); false for a copy of the installed pack. */
-    fun saveApk(file: File, uri: Uri, mark: Boolean = true) = viewModelScope.launch {
+    /** [fresh]: a new build; false for a copy of the installed pack. */
+    fun saveApk(file: File, uri: Uri, fresh: Boolean) = viewModelScope.launch {
         val ok = withContext(Dispatchers.IO) {
             runCatching { a.contentResolver.openOutputStream(uri, "wt")!!.use { out -> file.inputStream().use { it.copyTo(out) } } }.isSuccess
         }
-        if (mark) a.repo.markExported(themeId)
-        state.value = if (ok) State.Done("APK saved. Share it or install it from your file manager.") else State.Failed("Couldn't save the file")
+        if (ok && fresh) a.repo.markDelivered(themeId)
+        if (ok) PackBuilds.say(themeId, "APK saved") else fail("Couldn't save the file")
     }
+
+    fun fail(text: String) = PackBuilds.say(themeId, text, failed = true)
 
     fun install(file: File) {
-        runCatching { a.exporter.install(file) }.onFailure { state.value = State.Failed("Install failed: ${it.message}") }
+        runCatching { a.exporter.install(file, themeId = themeId) }.onFailure { fail("Install failed: ${it.message}") }
     }
 
-    fun setIconShape(shape: String) = viewModelScope.launch { a.repo.setIconShape(themeId, shape) }
-    fun setIconScale(scale: Float) = viewModelScope.launch { a.repo.setIconScale(themeId, scale) }
-    fun setIconColour(c: Int?) = viewModelScope.launch { a.repo.setIconColour(themeId, c) }
-    fun setTile(plate: Int?, glyph: Int?) = viewModelScope.launch { a.repo.setTile(themeId, plate, glyph) }
+    fun set(change: (ThemeEntity) -> ThemeEntity) = viewModelScope.launch { a.repo.setOptions(themeId, change) }
     fun isInstalled(t: ThemeEntity) = a.exporter.isInstalled(t)
 
     /** The APK of this theme's installed pack, so it can be saved / shared without building again. */

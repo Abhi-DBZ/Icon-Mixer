@@ -16,10 +16,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
-import androidx.compose.material.icons.outlined.FileDownload
-import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -79,7 +75,7 @@ fun UpdateSheet(vm: MainViewModel) {
                     Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(cs.primaryContainer),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Outlined.SystemUpdate, null, tint = cs.onPrimaryContainer)
+                    Icon(AppIcons.SystemUpdate, null, tint = cs.onPrimaryContainer)
                 }
                 Gap(w = 14.dp)
                 Column(Modifier.weight(1f)) {
@@ -92,7 +88,7 @@ fun UpdateSheet(vm: MainViewModel) {
                     ) {
                         VersionPill("v${vm.appVersion}", cs.surfaceContainerHighest, cs.onSurfaceVariant)
                         Icon(
-                            Icons.AutoMirrored.Outlined.ArrowForward, null,
+                            AppIcons.ArrowForward, null,
                             Modifier.size(14.dp), tint = cs.onSurfaceVariant,
                         )
                         VersionPill("v${release.version}", cs.primary, cs.onPrimary)
@@ -158,7 +154,7 @@ fun UpdateSheet(vm: MainViewModel) {
                         onClick = { vm.installUpdate(release) },
                         modifier = Modifier.weight(2f),
                     ) {
-                        Icon(Icons.Outlined.FileDownload, null, Modifier.size(18.dp))
+                        Icon(AppIcons.Download, null, Modifier.size(18.dp))
                         Gap(w = 8.dp)
                         Text(if (failed != null) "Retry" else "Download & install")
                     }

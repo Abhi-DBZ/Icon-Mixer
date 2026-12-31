@@ -67,7 +67,21 @@ data class ThemeEntity(
     val tileColour: Int? = null,
     /** Flat tiles: colour the symbol is painted in (ARGB); null = keep the icon's own colours. */
     val tileGlyph: Int? = null,
+    /** The user picked [basePack]; otherwise it follows the pack most icons come from. */
+    val basePinned: Boolean = false,
+    // Export options, one set per theme.
+    /** Picture size of exported icons in px. */
+    val iconSize: Int = 192,
+    /** Copy Material You (XML) pack icons as live resources instead of pictures. */
+    val liveColours: Boolean = false,
+    /** Cut every icon to [iconShape], not only adaptive ones. */
+    val shapeAll: Boolean = false,
+    /** Also export every icon of the base pack (themes apps installed later). */
+    val wholePack: Boolean = false,
 )
+
+/** Packs exported by Icon Mixer itself (com.iconforge.pack.…). */
+val IconPackEntity.isOwn: Boolean get() = packageName.startsWith("com.iconforge.pack.")
 
 object Source {
     const val PACK = "PACK"          // icon from an installed icon pack
@@ -93,6 +107,9 @@ data class MappingEntity(
     val scale: Float = 1f,
     val bgColor: Int? = null,
 )
+
+/** The icon came from a pack that is no longer on the phone, so there is nothing to draw. */
+fun MappingEntity.isGone(installed: Set<String>): Boolean = source == Source.PACK && (iconPack ?: "") !in installed
 
 @Dao
 interface AppDao {
@@ -142,6 +159,22 @@ interface ThemeDao {
     @Query("SELECT * FROM themes")
     suspend fun all(): List<ThemeEntity>
 
+    // Single-column updates, so the background sync never overwrites a choice made meanwhile.
+    @Query("UPDATE themes SET totalApps = :total, themedApps = :themed, coverage = :coverage WHERE id = :id")
+    suspend fun setStats(id: Long, total: Int, themed: Int, coverage: Float)
+
+    @Query("UPDATE themes SET updatedAt = :at WHERE id = :id")
+    suspend fun setUpdated(id: Long, at: Long)
+
+    @Query("UPDATE themes SET exportCount = exportCount + 1 WHERE id = :id")
+    suspend fun countBuild(id: Long)
+
+    @Query("UPDATE themes SET lastExportedAt = :at WHERE id = :id")
+    suspend fun setExported(id: Long, at: Long)
+
+    @Query("UPDATE themes SET basePack = :pack, basePinned = :pinned WHERE id = :id")
+    suspend fun setBase(id: Long, pack: String?, pinned: Boolean)
+
     @Insert suspend fun insert(theme: ThemeEntity): Long
     @Update suspend fun update(theme: ThemeEntity)
 
@@ -159,6 +192,12 @@ interface MappingDao {
 
     @Query("SELECT * FROM mappings WHERE themeId = :themeId AND componentKey IN (:keys)")
     suspend fun get(themeId: Long, keys: List<String>): List<MappingEntity>
+
+    @Query("SELECT DISTINCT customPath FROM mappings WHERE customPath IS NOT NULL")
+    suspend fun customPaths(): List<String>
+
+    @Query("SELECT * FROM mappings WHERE customPath IS NOT NULL")
+    fun observeCustom(): Flow<List<MappingEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun put(mappings: List<MappingEntity>)
@@ -178,7 +217,7 @@ interface MappingDao {
 
 @Database(
     entities = [InstalledApp::class, IconPackEntity::class, ThemeEntity::class, MappingEntity::class],
-    version = 6,
+    version = 7,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -190,8 +229,25 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         fun create(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "iconforge.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, migration67(context))
                 .build()
+
+        /** Export options move from the app's settings into every theme (same values as before). */
+        private fun migration67(context: Context) = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val p = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+                fun flag(key: String) = if (p.getBoolean(key, false)) 1 else 0
+                db.execSQL("ALTER TABLE themes ADD COLUMN basePinned INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE themes ADD COLUMN iconSize INTEGER NOT NULL DEFAULT 192")
+                db.execSQL("ALTER TABLE themes ADD COLUMN liveColours INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE themes ADD COLUMN shapeAll INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE themes ADD COLUMN wholePack INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "UPDATE themes SET iconSize = ${p.getInt("exportSize", 192)}, liveColours = ${flag("liveColours")}, " +
+                        "shapeAll = ${flag("shapeAllIcons")}, wholePack = ${flag("includeWholePack")}",
+                )
+            }
+        }
 
         private val MIGRATION_5_6 = object : Migration(5, 6) {
             override fun migrate(db: SupportSQLiteDatabase) {

@@ -8,6 +8,8 @@ import com.iconforge.app.data.MappingEntity
 import com.iconforge.app.data.Settings
 import com.iconforge.app.data.Source
 import com.iconforge.app.data.ThemeEntity
+import com.iconforge.app.data.isGone
+import com.iconforge.app.data.isOwn
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,16 +36,22 @@ class ThemeRepository(
     private val scanner: AppScanner,
     private val settings: Settings,
 ) {
-    private class UndoStep(val themeId: Long, val label: String, val before: List<MappingEntity>, val affected: Set<String>)
+    private class UndoStep(
+        val themeId: Long, val label: String, val before: List<MappingEntity>, val affected: Set<String>,
+        /** The theme's pack before the change, when the change may have moved it. */
+        val base: Pair<String?, Boolean>?,
+    )
 
     private val undoStack = ArrayDeque<UndoStep>()
-    private val _undoLabel = MutableStateFlow<String?>(null)
-    /** Description of the change Undo would revert, or null. */
-    val undoLabel: StateFlow<String?> = _undoLabel
+    private val _undoLabels = MutableStateFlow<Map<Long, String>>(emptyMap())
+    /** Theme id → the change Undo would revert in that theme. */
+    val undoLabels: StateFlow<Map<Long, String>> = _undoLabels
 
-    private val _undoable = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 4)
-    /** Text for an "Undo" snackbar, sent after a hand-made icon change. */
-    val undoable: kotlinx.coroutines.flow.SharedFlow<String> = _undoable
+    data class Undoable(val themeId: Long, val text: String)
+
+    private val _undoable = kotlinx.coroutines.flow.MutableSharedFlow<Undoable>(extraBufferCapacity = 4)
+    /** For an "Undo" snackbar, sent after a hand-made icon change. */
+    val undoable: kotlinx.coroutines.flow.SharedFlow<Undoable> = _undoable
     private val syncLock = Mutex()
 
     val customDir: File get() = File(context.filesDir, "custom").apply { mkdirs() }
@@ -74,31 +82,14 @@ class ThemeRepository(
         }
     }
 
-    suspend fun setBasePack(id: Long, pack: String?) {
-        val t = db.themes().get(id) ?: return
-        db.themes().update(t.copy(basePack = pack, updatedAt = System.currentTimeMillis()))
-    }
+    /** [pinned]: chosen by the user, so it stays even when most icons come from another pack. */
+    suspend fun setBasePack(id: Long, pack: String?, pinned: Boolean = true) = db.themes().setBase(id, pack, pinned && pack != null)
 
-    suspend fun setIconShape(id: Long, shape: String) {
+    /** Changes one or more of a theme's look and export options. */
+    suspend fun setOptions(id: Long, change: (ThemeEntity) -> ThemeEntity) {
         val t = db.themes().get(id) ?: return
-        if (t.iconShape != shape) db.themes().update(t.copy(iconShape = shape, updatedAt = System.currentTimeMillis()))
-    }
-
-    suspend fun setIconColour(id: Long, colour: Int?) {
-        val t = db.themes().get(id) ?: return
-        if (t.iconColour != colour) db.themes().update(t.copy(iconColour = colour, updatedAt = System.currentTimeMillis()))
-    }
-
-    /** Flat tiles on ([plate] colour, [glyph] colour or null = own colours) or off ([plate] null). */
-    suspend fun setTile(id: Long, plate: Int?, glyph: Int?) {
-        val t = db.themes().get(id) ?: return
-        if (t.tileColour != plate || t.tileGlyph != glyph)
-            db.themes().update(t.copy(tileColour = plate, tileGlyph = glyph, updatedAt = System.currentTimeMillis()))
-    }
-
-    suspend fun setIconScale(id: Long, scale: Float) {
-        val t = db.themes().get(id) ?: return
-        if (t.iconScale != scale) db.themes().update(t.copy(iconScale = scale, updatedAt = System.currentTimeMillis()))
+        val n = change(t)
+        if (n != t) db.themes().update(n.copy(updatedAt = System.currentTimeMillis()))
     }
 
     suspend fun duplicate(id: Long): Long? {
@@ -122,7 +113,7 @@ class ThemeRepository(
         val gone = DeletedTheme(t, db.mappings().forTheme(id), settings.activeTheme.value == id)
         db.mappings().deleteTheme(id)
         db.themes().delete(id)
-        undoStack.removeAll { it.themeId == id }; publishUndo()
+        synchronized(undoStack) { undoStack.removeAll { it.themeId == id } }; publishUndo()
         if (gone.wasActive) settings.setActiveTheme(db.themes().all().maxByOrNull { it.updatedAt }?.id ?: 0L)
         return gone
     }
@@ -143,10 +134,11 @@ class ThemeRepository(
         (mine - used).forEach { File(it).delete() }
     }
 
-    suspend fun markExported(id: Long) {
-        val t = db.themes().get(id) ?: return
-        db.themes().update(t.copy(lastExportedAt = System.currentTimeMillis(), exportCount = t.exportCount + 1))
-    }
+    /** A pack was built (counts up its version). */
+    suspend fun markBuilt(id: Long) = db.themes().countBuild(id)
+
+    /** The built pack reached its place: installed, or saved as a file. */
+    suspend fun markDelivered(id: Long) = db.themes().setExported(id, System.currentTimeMillis())
 
     private fun newSuffix(): String {
         val chars = "abcdefghijklmnopqrstuvwxyz"
@@ -156,25 +148,35 @@ class ThemeRepository(
     // ------------------------------------------------------------ mapping edits (undoable)
 
     private suspend fun change(themeId: Long, keys: Collection<String>?, label: String, announce: String? = null,
-                               block: suspend () -> Unit) {
+                               movesBase: Boolean = false, block: suspend () -> Unit) {
+        val base = if (movesBase) db.themes().get(themeId)?.let { it.basePack to it.basePinned } else null
         val before = if (keys == null) db.mappings().forTheme(themeId) else db.mappings().get(themeId, keys.toList())
         block()
         val after = if (keys == null) db.mappings().forTheme(themeId) else db.mappings().get(themeId, keys.toList())
-        if (before.toSet() != after.toSet()) {
+        val moved = base != null && db.themes().get(themeId)?.let { it.basePack to it.basePinned } != base
+        if (moved || before.toSet() != after.toSet()) {
             val affected = (keys?.toSet() ?: emptySet()) + before.map { it.componentKey } + after.map { it.componentKey }
-            undoStack.addLast(UndoStep(themeId, label, before, affected))
-            while (undoStack.size > 50) undoStack.removeFirst()
+            synchronized(undoStack) {
+                undoStack.addLast(UndoStep(themeId, label, before, affected, base))
+                while (undoStack.size > 50) undoStack.removeFirst()
+            }
             publishUndo()
-            announce?.let { _undoable.tryEmit(it) }
+            announce?.let { _undoable.tryEmit(Undoable(themeId, it)) }
         }
         touch(themeId)
     }
 
-    private fun publishUndo() { _undoLabel.value = undoStack.lastOrNull()?.label }
+    private fun publishUndo() {
+        _undoLabels.value = synchronized(undoStack) { undoStack.associate { it.themeId to it.label } }   // the last one per theme wins
+    }
 
-    suspend fun undo(): String? {
-        val step = undoStack.removeLastOrNull() ?: return null
+    /** Takes back the last change made in this theme. */
+    suspend fun undo(themeId: Long): String? {
+        val step = synchronized(undoStack) {
+            undoStack.lastOrNull { it.themeId == themeId }?.also { undoStack.remove(it) }
+        } ?: return null
         db.mappings().replace(step.themeId, step.affected.toList(), step.before)
+        step.base?.let { (pack, pinned) -> db.themes().setBase(themeId, pack, pinned) }
         publishUndo()
         touch(step.themeId)
         return step.label
@@ -203,7 +205,8 @@ class ThemeRepository(
     /** Back to what the theme's base pack gives (or nothing). */
     suspend fun resetApps(themeId: Long, keys: List<String>) {
         val base = themePack(themeId)
-        change(themeId, keys, "Reset ${keys.size} app(s)") {
+        change(themeId, keys, "Reset ${keys.size} app(s)",
+            announce = if (keys.size == 1) "Icon reset" else "${keys.size} icons reset") {
             db.mappings().delete(themeId, keys)
             if (base != null) autoMatchInternal(themeId, base, onlyMissing = true, overwriteManual = false, keys = keys)
         }
@@ -231,11 +234,21 @@ class ThemeRepository(
         return n
     }
 
+    /** Replaces the theme's automatic icons with this pack's, and makes it the theme's pack. */
+    suspend fun applyPack(themeId: Long, pack: String): Int {
+        var n = 0
+        change(themeId, null, "Applied ${packs.cached(pack)?.label ?: "pack"}", movesBase = true) {
+            n = autoMatchInternal(themeId, pack, onlyMissing = false, overwriteManual = false, keys = null)
+            setBasePack(themeId, pack)
+        }
+        return n
+    }
+
     private suspend fun autoMatchInternal(themeId: Long, packPkg: String, onlyMissing: Boolean,
                                           overwriteManual: Boolean, keys: Collection<String>?): Int {
         val pack = packs.load(packPkg) ?: return 0
         val apps = db.apps().all().let { all -> if (keys == null) all else keys.toSet().let { k -> all.filter { it.componentKey in k } } }
-        val existing = db.mappings().forTheme(themeId).associateBy { it.componentKey }
+        val existing = usable(themeId).associateBy { it.componentKey }
         val manual = keys != null && overwriteManual
         val out = ArrayList<MappingEntity>()
         for (app in apps) {
@@ -252,15 +265,98 @@ class ThemeRepository(
         val total get() = matched + guessed + generated
     }
 
-    /** The pack a theme is built on: its base pack, else the pack most of its icons come from. */
+    /** The pack a theme is built on: the one the user picked, else the pack most of its icons come from. */
     suspend fun themePack(themeId: Long): String? {
         val t = db.themes().get(themeId) ?: return null
+        if (t.basePinned && t.basePack != null && packs.isInstalled(t.basePack)) return t.basePack
         return dominantPack(themeId) ?: t.basePack
+    }
+
+    /** The theme's icons that can still be drawn (icons of an uninstalled pack count as missing). */
+    private suspend fun usable(themeId: Long): List<MappingEntity> {
+        val all = db.mappings().forTheme(themeId)
+        val here = all.mapNotNull { it.iconPack }.distinct().filter { packs.isInstalled(it) }.toSet()
+        return all.filterNot { it.isGone(here) }
+    }
+
+    /** Apps whose icon came from a pack that is no longer on the phone. */
+    suspend fun goneKeys(themeId: Long): List<String> {
+        val ok = usable(themeId).map { it.componentKey }.toSet()
+        val apps = db.apps().all().map { it.componentKey }.toSet()
+        return db.mappings().forTheme(themeId).map { it.componentKey }.filter { it !in ok && it in apps }
+    }
+
+    /** Lets go of icons whose pack is gone, so an update of the installed pack is no longer held back. */
+    suspend fun dropGone(themeId: Long) {
+        val keys = goneKeys(themeId)
+        if (keys.isNotEmpty()) change(themeId, keys, "Removed ${keys.size} icon(s)") { db.mappings().delete(themeId, keys) }
+    }
+
+    /** Themes that use a pack, with how many of this phone's apps get their icon from it. */
+    suspend fun packUsage(pack: String): List<Pair<ThemeEntity, Int>> {
+        val apps = db.apps().all().map { it.componentKey }.toSet()
+        return db.themes().all().map { t ->
+            t to db.mappings().forTheme(t.id).count { it.iconPack == pack && it.source == Source.PACK && it.componentKey in apps }
+        }.filter { it.second > 0 }
+    }
+
+    /**
+     * Before a pack is uninstalled: keeps copies of its icons as pictures in every theme that uses
+     * them. [draw] gives the picture. Returns how many icons were kept.
+     */
+    suspend fun keepCopies(pack: String, draw: suspend (ThemeEntity, IconSrc) -> android.graphics.Bitmap?): Int {
+        packs.load(pack) ?: return 0
+        val apps = db.apps().all().associateBy { it.componentKey }
+        var kept = 0
+        for (t in db.themes().all()) {
+            val mine = db.mappings().forTheme(t.id).filter { it.iconPack == pack && it.source == Source.PACK && it.componentKey in apps }
+            if (mine.isEmpty()) continue
+            val dir = File(customDir, "t${t.id}").apply { mkdirs() }
+            val files = HashMap<String, String>()          // one file per picture
+            val stamp = System.currentTimeMillis()
+            val out = mine.mapNotNull { m ->
+                val name = m.iconResource ?: return@mapNotNull null
+                val path = files[name] ?: draw(t, IconSrc.Pack(pack, name))?.let { b ->
+                    val f = File(dir, "keep_${stamp}_${files.size}.png")
+                    f.outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                    f.path.also { files[name] = it }
+                } ?: return@mapNotNull null
+                m.copy(source = Source.CUSTOM, customPath = path)
+            }
+            change(t.id, out.map { it.componentKey }, "Kept ${out.size} icon(s) as pictures") { db.mappings().put(out) }
+            kept += out.size
+        }
+        return kept
+    }
+
+    /** Apps this theme's pack can now give an icon: missing ones, and guesses nobody has kept yet. */
+    private suspend fun offerKeys(themeId: Long): List<String> {
+        val pack = themePack(themeId)?.let { packs.load(it) } ?: return emptyList()
+        val have = usable(themeId).associateBy { it.componentKey }
+        return db.apps().all().filter { app ->
+            val m = have[app.componentKey]
+            (m == null || m.isGuess) && pack.match(app.packageName, app.activityName)?.let { it != m?.iconResource } == true
+        }.map { it.componentKey }
+    }
+
+    suspend fun packOffer(themeId: Long): Int = offerKeys(themeId).size
+
+    /** Takes the icons counted by [packOffer]. */
+    suspend fun addOffered(themeId: Long): Int {
+        val pack = themePack(themeId) ?: return 0
+        return autoMatch(themeId, pack, onlyMissing = false, keys = offerKeys(themeId))
+    }
+
+    /** Deletes pictures no theme uses any more (at start, when nothing can be undone). */
+    suspend fun purgeUnusedImages() {
+        val used = db.mappings().customPaths().map { File(it).name }.toSet()
+        val old = System.currentTimeMillis() - 86_400_000L
+        customDir.walkBottomUp().filter { it.isFile && it.name !in used && it.lastModified() < old }.forEach { it.delete() }
     }
 
     /** The pack at least half of the theme's pack icons come from (null if none dominates). */
     private suspend fun dominantPack(themeId: Long): String? {
-        val counts = db.mappings().forTheme(themeId).filter { it.source == Source.PACK }
+        val counts = usable(themeId).filter { it.source == Source.PACK }
             .mapNotNull { it.iconPack }.groupingBy { it }.eachCount()
         val total = counts.values.sum()
         val top = counts.maxByOrNull { it.value } ?: return null
@@ -268,12 +364,14 @@ class ThemeRepository(
     }
 
     /**
-     * Keeps the stored base pack equal to the pack the theme is really made of, so everything that
-     * uses it (default tab in the picker, "whole base pack", reset, new apps) picks the right one.
+     * Unless the user picked it, keeps the stored base pack equal to the pack the theme is really
+     * made of, so everything that uses it (default tab in the picker, "whole base pack", reset, new
+     * apps) picks the right one.
      */
-    private suspend fun syncBasePack(t: ThemeEntity): ThemeEntity {
-        val d = dominantPack(t.id) ?: return t
-        return if (d != t.basePack) t.copy(basePack = d) else t
+    private suspend fun syncBasePack(t: ThemeEntity) {
+        if (t.basePinned) return
+        val d = dominantPack(t.id) ?: return
+        if (d != t.basePack) db.themes().setBase(t.id, d, false)
     }
 
     /**
@@ -288,7 +386,7 @@ class ThemeRepository(
         var r = FillResult(0, 0, 0)
         val own = themePack(themeId)
         change(themeId, null, "Auto-fill") {
-            val others = if (otherPacks) db.packs().all().sortedByDescending { it.mappedComponents }.map { it.packageName } else emptyList()
+            val others = if (otherPacks) db.packs().all().filterNot { it.isOwn }.sortedByDescending { it.mappedComponents }.map { it.packageName } else emptyList()
             val order = (listOfNotNull(own) + others).distinct()
             suspend fun missing(existing: Set<String>) = db.apps().all().filter { it.componentKey !in existing }
             var matched = 0; var guessed = 0; var generated = 0
@@ -296,23 +394,34 @@ class ThemeRepository(
                 matched += autoMatchInternal(themeId, p, onlyMissing = true, overwriteManual = false, keys = null)
             }
             if (guesses) {
-                val out = ArrayList<MappingEntity>()
-                val have = db.mappings().forTheme(themeId).map { it.componentKey }.toSet()
+                val now = usable(themeId)
                 val loaded = order.mapNotNull { packs.load(it) }
-                for (app in missing(have)) {
-                    val best = loaded.asSequence().mapNotNull { p ->
-                        Suggest.rankScored(app.label, app.packageName, p.icons, 1).firstOrNull()?.let { p to it }
-                    }.filter { it.second.second >= Suggest.CONFIDENT }.maxByOrNull { it.second.second } ?: continue
-                    out += MappingEntity(themeId, app.componentKey, app.packageName, Source.PACK, best.first.packageName,
-                        best.second.first, null, isManual = false, isGuess = true)
+                fun picture(p: LoadedPack, name: String) = "${p.packageName}:${p.canonical(name)}"
+                // Which app has which picture: two different apps never get the same one by a guess.
+                val owner = HashMap<String, String>()
+                now.forEach { m -> if (m.source == Source.PACK && m.iconPack != null && m.iconResource != null)
+                    owner.putIfAbsent(packs.cached(m.iconPack)?.let { picture(it, m.iconResource) } ?: "${m.iconPack}:${m.iconResource}", m.packageName) }
+                class Fit(val app: InstalledApp, val pack: LoadedPack, val hit: Suggest.Hit)
+                val fits = missing(now.map { it.componentKey }.toSet()).flatMap { app ->
+                    loaded.flatMap { p ->
+                        Suggest.rankScored(app.label, app.packageName, p.icons, 5).filter { it.confident }.map { Fit(app, p, it) }
+                    }
+                }.sortedByDescending { it.hit.score }
+                val out = LinkedHashMap<String, MappingEntity>()
+                for (f in fits) {
+                    if (f.app.componentKey in out) continue
+                    val pic = picture(f.pack, f.hit.name)
+                    if (owner.getOrPut(pic) { f.app.packageName } != f.app.packageName) continue
+                    out[f.app.componentKey] = MappingEntity(themeId, f.app.componentKey, f.app.packageName, Source.PACK,
+                        f.pack.packageName, f.hit.name, null, isManual = false, isGuess = true)
                 }
-                db.mappings().put(out); guessed = out.size
+                db.mappings().put(out.values.toList()); guessed = out.size
             }
             if (generate) {
                 // Always the theme's own pack (no style kit → the app icon in the theme's shape).
                 val stylePack = own
                 if (stylePack != null) {
-                    val have = db.mappings().forTheme(themeId).map { it.componentKey }.toSet()
+                    val have = usable(themeId).map { it.componentKey }.toSet()
                     val out = missing(have).map {
                         MappingEntity(themeId, it.componentKey, it.packageName, Source.GENERATED, stylePack, null, null,
                             isManual = false, isGuess = true)
@@ -355,12 +464,14 @@ class ThemeRepository(
         if (keys.isNotEmpty()) accept(themeId, keys)
     }
 
-    /** Size / background plate for one app's icon. */
-    suspend fun setAdjust(themeId: Long, key: String, scale: Float, bgColor: Int?) = change(themeId, listOf(key), "Adjusted icon") {
-        db.mappings().get(themeId, listOf(key)).firstOrNull()?.let {
-            db.mappings().put(listOf(it.copy(scale = scale, bgColor = bgColor, isGuess = false, lastUpdated = System.currentTimeMillis())))
+    /** Size / background plate for these apps' icons (one step to undo). */
+    suspend fun setAdjust(themeId: Long, keys: List<String>, scale: Float, bgColor: Int?) =
+        change(themeId, keys, "Adjusted ${keys.size} icon(s)",
+            announce = if (keys.size == 1) "Icon adjusted" else "${keys.size} icons adjusted") {
+            db.mappings().put(db.mappings().get(themeId, keys).map {
+                it.copy(scale = scale, bgColor = bgColor, isGuess = false, lastUpdated = System.currentTimeMillis())
+            })
         }
-    }
 
     /** How many installed apps a pack would theme (for previews). */
     suspend fun packCoverage(packPkg: String): Coverage {
@@ -373,20 +484,32 @@ class ThemeRepository(
 
     suspend fun coverage(themeId: Long): Coverage {
         val apps = db.apps().all()
-        val mapped = db.mappings().forTheme(themeId).map { it.componentKey }.toSet()
+        val mapped = usable(themeId).map { it.componentKey }.toSet()
         return Coverage(apps.size, apps.count { it.componentKey in mapped })
     }
 
     suspend fun refreshStats(themeId: Long) {
-        val t = syncBasePack(db.themes().get(themeId) ?: return)
+        syncBasePack(db.themes().get(themeId) ?: return)
         val c = coverage(themeId)
-        db.themes().update(t.copy(totalApps = c.total, themedApps = c.themed, coverage = c.fraction))
+        db.themes().setStats(themeId, c.total, c.themed, c.fraction)
     }
 
     private suspend fun touch(themeId: Long) {
-        val t = syncBasePack(db.themes().get(themeId) ?: return)
-        val c = coverage(themeId)
-        db.themes().update(t.copy(updatedAt = System.currentTimeMillis(), totalApps = c.total, themedApps = c.themed, coverage = c.fraction))
+        refreshStats(themeId)
+        db.themes().setUpdated(themeId, System.currentTimeMillis())
+    }
+
+    /** Some apps rename their start screen in an update: the icon chosen for the old name moves over. */
+    private suspend fun moveRenamed(themeId: Long, added: List<InstalledApp>, present: Set<String>): Set<String> {
+        if (added.isEmpty()) return emptySet()
+        val all = db.mappings().forTheme(themeId)
+        val have = all.map { it.componentKey }.toSet()
+        val moved = added.filter { it.componentKey !in have }.mapNotNull { app ->
+            val old = all.filter { it.packageName == app.packageName && it.componentKey !in present }.maxByOrNull { it.lastUpdated }
+            old?.copy(componentKey = app.componentKey)
+        }
+        db.mappings().put(moved)
+        return moved.map { it.componentKey }.toSet()
     }
 
     // ------------------------------------------------------------ device sync
@@ -410,17 +533,25 @@ class ThemeRepository(
 
         val stillMissing = ArrayList<InstalledApp>()
         var activeThemedNew = 0
-        for (theme in db.themes().all()) {
+        val present = current.map { it.componentKey }.toSet()
+        // Oldest first, so themes that get new icons keep their order on Home.
+        for (theme in db.themes().all().sortedBy { it.updatedAt }) {
             if (added.isNotEmpty() && !firstRun) {
                 val keys = added.map { it.componentKey }
+                val before = db.mappings().get(theme.id, keys).toSet()
+                val renamed = moveRenamed(theme.id, added, present)
                 // Only the theme's own pack, so new apps never bring in another pack's style.
                 themePack(theme.id)?.let { p ->
                     autoMatchInternal(theme.id, p, onlyMissing = true, overwriteManual = false, keys = keys)
                 }
+                val after = db.mappings().get(theme.id, keys).toSet()
+                // The installed pack doesn't have these icons yet: Home shows "Update pack" until it does.
+                if (after != before) db.themes().setUpdated(theme.id, System.currentTimeMillis())
                 if (theme.id == settings.activeTheme.value) {
-                    val mapped = db.mappings().get(theme.id, keys).map { it.componentKey }.toSet()
+                    val mapped = after.map { it.componentKey }.toSet()
                     stillMissing += added.filter { it.componentKey !in mapped }
-                    activeThemedNew = mapped.size
+                    activeThemedNew = (after - before).size
+                    if (renamed.isNotEmpty()) db.apps().clearNew(renamed.toList())      // not new to the user
                 }
             }
             refreshStats(theme.id)
@@ -440,6 +571,7 @@ class ThemeRepository(
                 }
                 ?: IconPackEntity(info.packageName, info.label, "", 0, 0, info.versionCode, System.currentTimeMillis())
         }
+        out.forEach { p -> if (known[p.packageName]?.let { it.versionCode != p.versionCode } == true) settings.setPackUpdated(p.packageName, true) }
         db.packs().upsert(out)
         db.packs().deleteOthers(out.map { it.packageName })
         return out

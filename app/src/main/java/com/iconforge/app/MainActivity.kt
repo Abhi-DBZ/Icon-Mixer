@@ -10,12 +10,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Apps
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.Palette
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -40,7 +36,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.iconforge.app.export.InstallEvents
 import kotlinx.coroutines.flow.collectLatest
-import com.iconforge.app.ui.AppsScreen
+import com.iconforge.app.ui.AppIcons
+import com.iconforge.app.ui.IconsScreen
 import com.iconforge.app.ui.EditorScreen
 import com.iconforge.app.ui.ExportScreen
 import com.iconforge.app.ui.HomeScreen
@@ -54,11 +51,13 @@ import androidx.compose.material3.Scaffold
 /** Routes. Component keys contain '/', so they are Uri-encoded. */
 object Routes {
     const val HOME = "home"
-    const val APPS = "apps"
+    const val ICONS = "icons"
     const val PACKS = "packs"
     const val SETTINGS = "settings"
     fun editor(themeId: Long, filter: String = "ALL") = "editor/$themeId?filter=$filter"
     fun picker(themeId: Long, keys: Collection<String>) = "picker/$themeId?keys=" + Uri.encode(keys.joinToString("|"))
+    /** Every missing app of a theme, one after another. */
+    fun fix(themeId: Long) = "fix/$themeId"
     fun export(themeId: Long) = "export/$themeId"
     fun preview(themeId: Long) = "preview/$themeId"
 }
@@ -69,7 +68,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        pendingIntent.value = intent
+        app.icons.lookChanged()
+        // Once only: not again when the screen is made anew (rotation, dark mode) or opened from Recents.
+        val old = savedInstanceState != null || (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        pendingIntent.value = intent.takeUnless { old }
         setContent {
             IconForgeTheme(app.settings) {
                 val tourDone by app.settings.tourDone.collectAsState()
@@ -90,13 +92,13 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class Tab(val route: String, val label: String, val icon: ImageVector)
+private class Tab(val route: String, val label: String, val icon: ImageVector, val iconOn: ImageVector)
 
 private val tabs = listOf(
-    Tab(Routes.HOME, "Themes", Icons.Outlined.Home),
-    Tab(Routes.APPS, "Apps", Icons.Outlined.Apps),
-    Tab(Routes.PACKS, "Icon packs", Icons.Outlined.Palette),
-    Tab(Routes.SETTINGS, "Settings", Icons.Outlined.Settings),
+    Tab(Routes.HOME, "Themes", AppIcons.Home, AppIcons.HomeOn),
+    Tab(Routes.ICONS, "Icons", AppIcons.Category, AppIcons.CategoryOn),
+    Tab(Routes.PACKS, "Icon packs", AppIcons.Palette, AppIcons.PaletteOn),
+    Tab(Routes.SETTINGS, "Settings", AppIcons.Settings, AppIcons.SettingsOn),
 )
 
 @Composable
@@ -105,10 +107,6 @@ private fun Root(launchIntent: Intent?, consumed: () -> Unit) {
     val vm: MainViewModel = viewModel()
     val snackbar = remember { SnackbarHostState() }
 
-    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-    }
     LaunchedEffect(Unit) {
         vm.messages.collect { m ->
             val r = snackbar.showSnackbar(
@@ -121,10 +119,10 @@ private fun Root(launchIntent: Intent?, consumed: () -> Unit) {
     LaunchedEffect(Unit) { InstallEvents.events.collect { snackbar.showSnackbar(it) } }
     // Icon changed / removed: a short snackbar with Undo (a newer change replaces the old one).
     LaunchedEffect(Unit) {
-        vm.undoable.collectLatest { text ->
+        vm.undoable.collectLatest { change ->
             snackbar.currentSnackbarData?.dismiss()
-            val r = snackbar.showSnackbar(text, actionLabel = "Undo", duration = androidx.compose.material3.SnackbarDuration.Short)
-            if (r == androidx.compose.material3.SnackbarResult.ActionPerformed) vm.undo()
+            val r = snackbar.showSnackbar(change.text, actionLabel = "Undo", duration = androidx.compose.material3.SnackbarDuration.Short)
+            if (r == androidx.compose.material3.SnackbarResult.ActionPerformed) vm.undo(change.themeId)
         }
     }
     // Packs or apps may have been installed while we were away.
@@ -160,14 +158,14 @@ private fun Root(launchIntent: Intent?, consumed: () -> Unit) {
     val showBar = tabs.any { it.route == route }
 
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { SnackbarHost(snackbar, if (showBar) Modifier else Modifier.navigationBarsPadding()) },
         bottomBar = {
             if (showBar) NavigationBar {
                 tabs.forEach { t ->
                     NavigationBarItem(
                         selected = route == t.route,
                         onClick = { nav.switchTab(t.route) },
-                        icon = { Icon(t.icon, null) },
+                        icon = { Icon(if (route == t.route) t.iconOn else t.icon, null) },
                         label = { Text(t.label) },
                     )
                 }
@@ -177,7 +175,7 @@ private fun Root(launchIntent: Intent?, consumed: () -> Unit) {
     ) { pad ->
         NavHost(nav, startDestination = Routes.HOME, modifier = Modifier.padding(pad)) {
             composable(Routes.HOME) { HomeScreen(vm, nav) }
-            composable(Routes.APPS) { AppsScreen(vm, nav) }
+            composable(Routes.ICONS) { IconsScreen(vm) }
             composable(Routes.PACKS) { PacksScreen(vm, nav) }
             composable(Routes.SETTINGS) { SettingsScreen(vm) }
             composable("editor/{themeId}?filter={filter}") { e ->
@@ -188,6 +186,10 @@ private fun Root(launchIntent: Intent?, consumed: () -> Unit) {
                 val id = e.arguments?.getString("themeId")?.toLongOrNull() ?: return@composable
                 val keys = (e.arguments?.getString("keys") ?: "").split('|').filter { it.isNotBlank() }
                 PickerScreen(vm, nav, id, keys)
+            }
+            composable("fix/{themeId}") { e ->
+                val id = e.arguments?.getString("themeId")?.toLongOrNull() ?: return@composable
+                com.iconforge.app.ui.FixScreen(vm, nav, id)
             }
             composable("preview/{themeId}") { e ->
                 val id = e.arguments?.getString("themeId")?.toLongOrNull() ?: return@composable
@@ -200,6 +202,33 @@ private fun Root(launchIntent: Intent?, consumed: () -> Unit) {
         }
     }
     com.iconforge.app.ui.UpdateSheet(vm)
+    if (route == Routes.HOME) AskNotifications(vm)
+}
+
+/** Asks once, on Home after the first theme was made, whether new-app reminders may be shown. */
+@Composable
+private fun AskNotifications(vm: MainViewModel) {
+    if (Build.VERSION.SDK_INT < 33) return
+    val s = vm.a.settings
+    val asked by s.notifAsked.collectAsState()
+    val tourDone by s.tourDone.collectAsState()
+    val themes by vm.themes.collectAsState()
+    val updating by vm.showUpdateSheet.collectAsState()
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    if (asked || !tourDone || themes.isEmpty() || updating) return
+    val granted = androidx.core.content.ContextCompat.checkSelfPermission(vm.a, Manifest.permission.POST_NOTIFICATIONS) ==
+        android.content.pm.PackageManager.PERMISSION_GRANTED
+    if (granted) { LaunchedEffect(Unit) { s.setNotifAsked() }; return }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { s.setNotifAsked() },
+        icon = { Icon(AppIcons.Bell, null) },
+        title = { Text("Tell you about new apps?") },
+        text = { Text("When you install an app your theme has no icon for, Icon Mixer can let you know, so it doesn't stand out on your home screen.") },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = { s.setNotifAsked(); ask.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Allow") }
+        },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = { s.setNotifAsked() }) { Text("Not now") } },
+    )
 }
 
 fun NavHostController.switchTab(route: String) = navigate(route) {

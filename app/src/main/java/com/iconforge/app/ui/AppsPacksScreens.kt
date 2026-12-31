@@ -2,12 +2,10 @@ package com.iconforge.app.ui
 
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,30 +16,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Palette
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -51,7 +35,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,75 +50,14 @@ import com.iconforge.app.Routes
 import com.iconforge.app.app
 import com.iconforge.app.core.Coverage
 import com.iconforge.app.core.IconSrc
+import com.iconforge.app.core.PackTone
+import com.iconforge.app.data.ThemeEntity
+import com.iconforge.app.data.isOwn
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import com.iconforge.app.data.IconPackEntity
-
-// ------------------------------------------------------------------ apps
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun AppsScreen(vm: MainViewModel, nav: NavHostController) {
-    val apps by vm.apps.collectAsState()
-    val maps by vm.activeMappings.collectAsState()
-    val theme by vm.activeTheme.collectAsState()
-    var query by rememberSaveable { mutableStateOf("") }
-    var kind by rememberSaveable { mutableStateOf(0) }    // 0 all, 1 user, 2 system
-    var status by rememberSaveable { mutableStateOf(0) }  // 0 all, 1 themed, 2 missing
-
-    val q = query.trim().lowercase()
-    val list = apps.filter { a ->
-        (kind == 0 || (kind == 1) == !a.isSystem) &&
-            (status == 0 || (status == 1) == (a.componentKey in maps)) &&
-            (q.isEmpty() || a.label.lowercase().contains(q) || a.packageName.contains(q))
-    }
-
-    Scaffold(topBar = { TopAppBar(title = { Text("Installed apps") }) }) { pad ->
-        Column(Modifier.fillMaxSize().padding(pad)) {
-            SearchField(query, { query = it }, "Search apps", Modifier.padding(horizontal = 16.dp))
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(kind == 1, { kind = if (kind == 1) 0 else 1 }, { Text("User · ${apps.count { !it.isSystem }}") })
-                FilterChip(kind == 2, { kind = if (kind == 2) 0 else 2 }, { Text("System · ${apps.count { it.isSystem }}") })
-                if (theme != null) {
-                    FilterChip(status == 1, { status = if (status == 1) 0 else 1 }, { Text("Themed") })
-                    FilterChip(status == 2, { status = if (status == 2) 0 else 2 }, { Text("Missing icon") })
-                }
-            }
-            val activeTheme = theme
-            Text(
-                if (activeTheme == null) "Create a theme to see which apps have icons."
-                else "Showing icons for “${activeTheme.name}” · tap an app to change",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            )
-            LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
-                items(list, key = { it.componentKey }) { app ->
-                    val m = maps[app.componentKey]
-                    ListItem(
-                        modifier = Modifier.clickable(enabled = theme != null) {
-                            theme?.let { nav.navigate(Routes.picker(it.id, listOf(app.componentKey))) }
-                        },
-                        leadingContent = { IconImage(IconSrc.original(app), 44.dp) },
-                        headlineContent = { Text(app.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        supportingContent = {
-                            Text(app.packageName + if (app.isSystem) " · system" else "", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        },
-                        trailingContent = if (theme == null) null else {
-                            {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Gap(w = 6.dp)
-                                    if (m == null) MissingSlot(44.dp) else IconImage(IconSrc.of(m, app), 44.dp,
-                                        shape = com.iconforge.app.core.IconShape.of(theme?.iconShape))
-                                }
-                            }
-                        },
-                    )
-                }
-            }
-        }
-    }
-}
 
 @Composable
 fun SearchField(value: String, onChange: (String) -> Unit, hint: String, modifier: Modifier = Modifier) {
@@ -149,7 +71,7 @@ fun SearchField(value: String, onChange: (String) -> Unit, hint: String, modifie
             .padding(start = 14.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Outlined.Search, null, Modifier.size(20.dp), tint = cs.onSurfaceVariant)
+        Icon(AppIcons.Search, null, Modifier.size(20.dp), tint = cs.onSurfaceVariant)
         Gap(w = 10.dp)
         androidx.compose.foundation.text.BasicTextField(
             value = value, onValueChange = onChange, singleLine = true,
@@ -168,7 +90,7 @@ fun SearchField(value: String, onChange: (String) -> Unit, hint: String, modifie
             },
         )
         if (value.isNotEmpty()) IconButton(onClick = { onChange("") }, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.Outlined.Close, "Clear", Modifier.size(18.dp))
+            Icon(AppIcons.Close, "Clear", Modifier.size(18.dp))
         }
     }
 }
@@ -183,12 +105,14 @@ fun PacksScreen(vm: MainViewModel, nav: NavHostController) {
     val busy by vm.busy.collectAsState()
     val ctx = LocalContext.current
     var newFrom by remember { mutableStateOf<String?>(null) }
+    var removing by remember { mutableStateOf<Pair<IconPackEntity, List<Pair<ThemeEntity, Int>>>?>(null) }
+    val scope = rememberCoroutineScope()
 
     Scaffold(topBar = { TopAppBar(title = { Text("Icon packs") }) }) { pad ->
         LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(bottom = 24.dp)) {
             busy?.let { item { LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) } }
             if (packs.isEmpty()) item {
-                EmptyState(Icons.Outlined.Palette, "No icon packs installed",
+                EmptyState(AppIcons.Palette, "No icon packs installed",
                     "Icon Mixer works with any icon pack made for Nova, Lawnchair or similar launchers. Install one from the Play Store and it shows up here.") {
                     Button(onClick = {
                         runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=icon%20pack&c=apps"))) }
@@ -196,16 +120,31 @@ fun PacksScreen(vm: MainViewModel, nav: NavHostController) {
                 }
             }
             items(packs, key = { it.packageName }) { p ->
+                if (p.isOwn && packs.firstOrNull { it.isOwn } == p) SectionTitle("Made with Icon Mixer")
                 PackCard(
                     p, hasTheme = theme != null, isBase = theme?.basePack == p.packageName,
                     onNewTheme = { newFrom = p.packageName },
                     onFill = { theme?.let { vm.fillMissing(it.id, p.packageName) } },
                     onApply = { theme?.let { vm.applyPack(it.id, p.packageName) } },
                     onMakeBase = { theme?.let { vm.setBasePack(it.id, p.packageName) } },
-                    onUninstall = { vm.uninstall(p.packageName) },
+                    onUninstall = { scope.launch { val used = vm.packUsage(p.packageName); if (used.isEmpty()) vm.uninstall(p.packageName) else removing = p to used } },
                 )
             }
         }
+    }
+    removing?.let { (p, used) ->
+        AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text("Uninstall ${p.label}?") },
+            text = {
+                Text("Icons from it are used in " + used.joinToString { (t, n) -> "\"${t.name}\" ($n)" } +
+                    ".\n\nKeep copies saves them as pictures, so your themes stay as they are. Without copies those apps lose their icon.")
+            },
+            confirmButton = { TextButton(onClick = { removing = null; vm.keepAndUninstall(p.packageName) }) { Text("Keep copies") } },
+            dismissButton = {
+                TextButton(onClick = { removing = null; vm.uninstall(p.packageName) }) { Text("Uninstall only", color = MaterialTheme.colorScheme.error) }
+            },
+        )
     }
     newFrom?.let { pkg ->
         NewThemeDialog(packs, preselect = pkg, onDismiss = { newFrom = null }) { name, pack ->
@@ -250,7 +189,7 @@ private fun PackCard(
                     Text("${c.percent}%", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                 }
                 Box {
-                    IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "Actions for ${p.label}") }
+                    IconButton(onClick = { menu = true }) { Icon(AppIcons.MoreVert, "Actions for ${p.label}") }
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem(text = { Text("New theme from this pack") }, onClick = { menu = false; onNewTheme() })
                         if (hasTheme) {
@@ -262,16 +201,21 @@ private fun PackCard(
                         // Android shows its own "Uninstall?" confirmation; the list refreshes on return.
                         DropdownMenuItem(
                             text = { Text("Uninstall", color = MaterialTheme.colorScheme.error) },
-                            leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = MaterialTheme.colorScheme.error) },
+                            leadingIcon = { Icon(AppIcons.Delete, null, tint = MaterialTheme.colorScheme.error) },
                             onClick = { menu = false; onUninstall() },
                         )
                     }
                 }
             }
             val preview = info?.second
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // White icons get a dark strip in the light theme (and black ones a light strip in the dark).
+            val tone by produceState(PackTone.MIXED, p.packageName, p.versionCode) { value = a.icons.packTone(p.packageName) }
+            val plate = plateFor(tone)
+            val strip = if (plate == null) Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp)
+                else Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).background(plate).padding(8.dp)
+            Row(strip, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (preview == null) repeat(8) { IconImage(null, 28.dp) }
-                else preview.forEach { IconImage(it, 28.dp) }
+                else preview.take(if (plate == null) 8 else 7).forEach { IconImage(it, 28.dp) }
             }
         }
     }

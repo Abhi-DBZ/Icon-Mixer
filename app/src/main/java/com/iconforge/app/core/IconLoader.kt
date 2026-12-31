@@ -80,8 +80,26 @@ data class FlatTile(val plate: Int, val glyph: Int?) {
     }
 }
 
+/** How a theme draws its icons: shape, size inside it, flat tiles, and whether every icon is cut to the shape. */
+data class IconLook(
+    val shape: IconShape = IconShape.DEFAULT, val scale: Float = 1f, val tile: FlatTile? = null, val shapeAll: Boolean = false,
+) {
+    val key: String get() = shape.name + (if (shapeAll && shape != IconShape.DEFAULT) "+all" else "") +
+        (if ((shape != IconShape.DEFAULT || tile != null) && scale != 1f) "*$scale" else "") + (tile?.let { "[${it.key}]" } ?: "")
+
+    companion object {
+        /** An icon as its app or pack made it. */
+        val PLAIN = IconLook()
+        fun of(t: com.iconforge.app.data.ThemeEntity?): IconLook =
+            if (t == null) PLAIN else IconLook(IconShape.of(t.iconShape), t.iconScale, FlatTile.of(t), t.shapeAll)
+    }
+}
+
+/** Whether a pack's icons are almost all white or black: they need a plate behind them to be seen. */
+enum class PackTone { WHITE, BLACK, MIXED }
+
 /** Loads icons as bitmaps, with a memory-bounded cache shared by the whole UI. */
-class IconLoader(private val context: Context, private val packs: IconPacks, private val settings: com.iconforge.app.data.Settings) {
+class IconLoader(private val context: Context, private val packs: IconPacks) {
     private val pm = context.packageManager
     private val cache = object : LruCache<String, Bitmap>(
         (Runtime.getRuntime().maxMemory() / 1024 / 6).toInt().coerceAtLeast(8 * 1024),
@@ -89,22 +107,25 @@ class IconLoader(private val context: Context, private val packs: IconPacks, pri
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount / 1024
     }
 
-    private fun cacheKey(src: IconSrc, sizePx: Int, shape: IconShape, night: Boolean?, fgScale: Float, tile: FlatTile?) =
-        "${src.key}@$sizePx#${shape.name}${if (settings.shapeAllIcons.value) "+all" else ""}" +
-            "${if ((shape != IconShape.DEFAULT || tile != null) && fgScale != 1f) "*$fgScale" else ""}~$night" +
-            (tile?.let { "[${it.key}]" } ?: "")
+    private val _epoch = kotlinx.coroutines.flow.MutableStateFlow(0)
+    /** Goes up when icons on screen must be drawn again (dark mode, wallpaper colours, an updated app or pack). */
+    val epoch: kotlinx.coroutines.flow.StateFlow<Int> = _epoch
 
-    fun peek(src: IconSrc, sizePx: Int, shape: IconShape = IconShape.DEFAULT, night: Boolean? = null, fgScale: Float = 1f, tile: FlatTile? = null): Bitmap? =
-        cache.get(cacheKey(src, sizePx, shape, night, fgScale, tile))
+    /** Everything a picture depends on, so an old one is never shown. */
+    private fun cacheKey(src: IconSrc, sizePx: Int, look: IconLook, night: Boolean?) =
+        "${src.key}@$sizePx#${look.key}|${srcStamp(src)}|${lookStamp(night)}"
+
+    fun peek(src: IconSrc, sizePx: Int, look: IconLook = IconLook.PLAIN, night: Boolean? = null): Bitmap? =
+        cache.get(cacheKey(src, sizePx, look, night))
 
     /** [night]: draw pack icons in light/dark mode (null = the phone's current mode). */
-    suspend fun bitmap(src: IconSrc, sizePx: Int, shape: IconShape = IconShape.DEFAULT, night: Boolean? = null, fgScale: Float = 1f, tile: FlatTile? = null): Bitmap? {
-        val ck = cacheKey(src, sizePx, shape, night, fgScale, tile)
+    suspend fun bitmap(src: IconSrc, sizePx: Int, look: IconLook = IconLook.PLAIN, night: Boolean? = null): Bitmap? {
+        val ck = cacheKey(src, sizePx, look, night)
         cache.get(ck)?.let { return it }
         return withContext(Dispatchers.IO) {
-            val file = diskFile(ck, src, night)
+            val file = diskFile(ck)
             val cached = file?.takeIf { it.exists() }?.let { runCatching { BitmapFactory.decodeFile(it.path) }.getOrNull() }
-            (cached ?: renderForExport(src, sizePx, shape, night, fgScale, tile)?.also { b -> file?.let { saveToDisk(b, it) } })
+            (cached ?: renderForExport(src, sizePx, look, night)?.also { b -> file?.let { saveToDisk(b, it) } })
                 ?.also { cache.put(ck, it) }
         }
     }
@@ -121,7 +142,7 @@ class IconLoader(private val context: Context, private val packs: IconPacks, pri
     private fun pkgStamp(pkg: String): Long = stamps.getOrPut(pkg) {
         runCatching {
             val pi = pm.getPackageInfo(pkg, 0)
-            pi.lastUpdateTime xor (if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong())
+            pi.lastUpdateTime xor androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(pi)
         }.getOrDefault(0L)
     }
 
@@ -135,6 +156,13 @@ class IconLoader(private val context: Context, private val packs: IconPacks, pri
 
     /** Things outside the icon that change how it looks: dark mode and wallpaper colours. */
     private fun lookStamp(night: Boolean?): String {
+        // Asked for every icon on screen, so it is kept until [lookChanged].
+        return lookStamps.getOrPut(night?.toString() ?: "now") { readLook(night) }
+    }
+
+    private val lookStamps = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private fun readLook(night: Boolean?): String {
         val cfg = context.resources.configuration
         val dark = night ?: ((cfg.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES)
@@ -143,12 +171,11 @@ class IconLoader(private val context: Context, private val packs: IconPacks, pri
                 android.R.color.system_accent3_500, android.R.color.system_neutral1_500)
                 .joinToString(".") { Integer.toHexString(context.getColor(it)) }
         }.getOrDefault("") else ""
-        return "$dark/$palette/${cfg.densityDpi}"
+        return "$dark/$palette/${cfg.densityDpi}/$DRAWING"
     }
 
-    private fun diskFile(ck: String, src: IconSrc, night: Boolean?): File? = runCatching {
-        val key = "$ck|${srcStamp(src)}|${lookStamp(night)}"
-        val md = java.security.MessageDigest.getInstance("SHA-1").digest(key.toByteArray())
+    private fun diskFile(ck: String): File? = runCatching {
+        val md = java.security.MessageDigest.getInstance("SHA-1").digest(ck.toByteArray())
         File(diskDir, md.joinToString("") { "%02x".format(it) } + ".png")
     }.getOrNull()
 
@@ -175,14 +202,49 @@ class IconLoader(private val context: Context, private val packs: IconPacks, pri
     private val forcedNight = ThreadLocal<Boolean?>()
     /** Size of adaptive foregrounds inside the shape, for the render running on this thread. */
     private val forcedScale = ThreadLocal<Float?>()
+    /** "Shape every icon" of the theme, for the render running on this thread. */
+    private val forcedAll = ThreadLocal<Boolean?>()
+
+    private fun <T> withLook(look: IconLook, night: Boolean?, block: () -> T): T {
+        val n = forcedNight.get(); val s = forcedScale.get(); val a = forcedAll.get()
+        forcedNight.set(night); forcedScale.set(look.scale); forcedAll.set(look.shapeAll)
+        return try { block() } finally { forcedNight.set(n); forcedScale.set(s); forcedAll.set(a) }
+    }
 
     /** Full-quality bitmap for export (not cached). [night]: draw pack icons in light/dark mode. */
-    fun renderForExport(src: IconSrc, sizePx: Int, shape: IconShape = IconShape.DEFAULT, night: Boolean? = null, fgScale: Float = 1f, tile: FlatTile? = null): Bitmap? {
-        val prev = forcedNight.get(); val prevScale = forcedScale.get()
-        forcedNight.set(night); forcedScale.set(fgScale)
-        return try {
-            runCatching { if (tile != null) renderTile(src, sizePx, shape, tile) else render(src, sizePx, shape) }.getOrNull()
-        } finally { forcedNight.set(prev); forcedScale.set(prevScale) }
+    fun renderForExport(src: IconSrc, sizePx: Int, look: IconLook = IconLook.PLAIN, night: Boolean? = null): Bitmap? = withLook(look, night) {
+        runCatching { if (look.tile != null) renderTile(src, sizePx, look.shape, look.tile) else render(src, sizePx, look.shape) }.getOrNull()
+    }
+
+    /**
+     * A picture that can stand in for [src] in a theme with this [look], for when its icon pack goes
+     * away: with flat tiles only the symbol (the tile is drawn again behind it).
+     */
+    fun standIn(src: IconSrc, sizePx: Int, look: IconLook): Bitmap? = withLook(look, false) {
+        runCatching { if (look.tile != null) symbol(src, sizePx, tinted = look.tile.glyph != null) else render(src, sizePx, look.shape) }.getOrNull()
+    }
+
+    private val tones = java.util.concurrent.ConcurrentHashMap<String, PackTone>()
+
+    /** Tone of a pack's icons in light mode, from a few of them. */
+    suspend fun packTone(pkg: String): PackTone = tones[pkg] ?: withContext(Dispatchers.IO) {
+        val pack = packs.load(pkg) ?: return@withContext PackTone.MIXED
+        val names = pack.icons.let { all -> if (all.size <= 16) all else List(16) { all[it * all.size / 16] } }
+        var white = 0; var black = 0; var n = 0
+        for (name in names) {
+            val b = renderForExport(IconSrc.Pack(pkg, name), 32, IconLook.PLAIN, night = false) ?: continue
+            val px = IntArray(32 * 32).also { b.getPixels(it, 0, 32, 0, 0, 32, 32) }.filter { (it ushr 24) > 128 }
+            if (px.isEmpty()) continue
+            n++
+            val lum = px.map { (((it shr 16) and 255) * 3 + ((it shr 8) and 255) * 6 + (it and 255)) / 10 }
+            if (lum.count { it > 215 } > px.size * 0.85) white++
+            if (lum.count { it < 45 } > px.size * 0.85) black++
+        }
+        when {
+            n >= 3 && white >= n * 0.7 -> PackTone.WHITE
+            n >= 3 && black >= n * 0.7 -> PackTone.BLACK
+            else -> PackTone.MIXED
+        }.also { tones[pkg] = it }
     }
 
     // ---------------------------------------------------------------- flat tiles
@@ -197,8 +259,10 @@ class IconLoader(private val context: Context, private val packs: IconPacks, pri
         var src = src0; var k = fgScale(); var plateColour = tile.plate
         if (src is IconSrc.Adjusted) { k *= src.scale; src.bgColor?.let { plateColour = it }; src = src.base }
         if (src is IconSrc.Generated) src = IconSrc.App(src.packageName, src.activityName)
-        val sym = symbol(src, s, tinted = tile.glyph != null) ?: return null
         val plate = if (shape == IconShape.DEFAULT) IconShape.SQUARE else shape
+        // A photo from the gallery has no symbol: it fills the tile.
+        if (src is IconSrc.FileImage) decode(src.path, s)?.takeIf { isPhoto(it) }?.let { return clipTo(it, plate) }
+        val sym = symbol(src, s, tinted = tile.glyph != null) ?: return null
         val path = plate.path(s.toFloat())
         val out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
@@ -246,22 +310,30 @@ class IconLoader(private val context: Context, private val packs: IconPacks, pri
     private fun cutLogo(b: Bitmap): Bitmap {
         val s = b.width
         val px = IntArray(s * s).also { b.getPixels(it, 0, s, 0, 0, s, s) }
-        val mask = PackLookAnalyzer.logoMask(px, s) ?: return b
-        for (i in px.indices) if (mask[i].toInt() == 0) px[i] = 0
-        return Bitmap.createBitmap(px, s, s, Bitmap.Config.ARGB_8888)
+        val cut = PackLookAnalyzer.cutLogo(px, s) ?: return b
+        return Bitmap.createBitmap(cut, s, s, Bitmap.Config.ARGB_8888)
+    }
+
+    private fun decode(path: String, s: Int): Bitmap? = BitmapFactory.decodeFile(path)?.let {
+        if (it.width == s && it.height == s) it else Bitmap.createScaledBitmap(it, s, s, true)
+    }
+
+    /** A full square picture (all four corners solid), not an icon with its own outline. */
+    private fun isPhoto(b: Bitmap): Boolean {
+        val e = b.width - 1 - b.width / 40; val o = b.width / 40
+        return listOf(b.getPixel(o, o), b.getPixel(e, o), b.getPixel(o, e), b.getPixel(e, e)).all { (it ushr 24) > 200 }
     }
 
     private fun render(src: IconSrc, sizePx: Int, shape: IconShape): Bitmap? = when (src) {
-        is IconSrc.FileImage -> BitmapFactory.decodeFile(src.path)?.let {
-            if (it.width == sizePx && it.height == sizePx) it else Bitmap.createScaledBitmap(it, sizePx, sizePx, true)
-        }
+        // Your own pictures follow the theme's shape; pictures with an outline of their own keep it.
+        is IconSrc.FileImage -> decode(src.path, sizePx)?.let { if (isPhoto(it)) clipTo(it, shape) else it }
         is IconSrc.Generated -> renderGenerated(src, sizePx, shape)
         is IconSrc.Adjusted -> renderAdjusted(src, sizePx, shape)
         else -> drawable(src)?.let { d ->
             if (shape != IconShape.DEFAULT && d is AdaptiveIconDrawable) renderAdaptive(d, sizePx, shape)
             else d.toBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888).let {
                 // "Apply the shape to every icon": cut ordinary (non-adaptive) icons too.
-                if (settings.shapeAllIcons.value && shape != IconShape.DEFAULT) clipTo(zoom(it, fgScale()), shape) else it
+                if (forcedAll.get() == true && shape != IconShape.DEFAULT) clipTo(zoom(it, fgScale()), shape) else it
             }
         }
     }
@@ -308,9 +380,8 @@ class IconLoader(private val context: Context, private val packs: IconPacks, pri
         // No symbol layer: cut the logo out of the normal icon (what stands out from its background).
         val full = render(app, s, IconShape.SQUARE) ?: return null
         val px = IntArray(s * s).also { full.getPixels(it, 0, s, 0, 0, s, s) }
-        val mask = PackLookAnalyzer.logoMask(px, s) ?: return null
-        val alpha = IntArray(s * s) { if (mask[it].toInt() != 0) 0xFF000000.toInt() else 0 }
-        return Bitmap.createBitmap(alpha, s, s, Bitmap.Config.ARGB_8888)
+        val cut = PackLookAnalyzer.cutLogo(px, s) ?: return null
+        return Bitmap.createBitmap(cut, s, s, Bitmap.Config.ARGB_8888)
     }
 
     private fun fgScale(): Float = (forcedScale.get() ?: 1f).coerceIn(0.5f, 1.5f)
@@ -458,10 +529,24 @@ class IconLoader(private val context: Context, private val packs: IconPacks, pri
             ?.let { android.graphics.drawable.BitmapDrawable(context.resources, it) }
     }
 
-    fun clear() { cache.evictAll(); stamps.clear() }
+    /** Dark mode or the wallpaper colours changed: icons on screen are drawn again if they differ. */
+    fun lookChanged() {
+        val before = lookStamps["now"]
+        lookStamps.clear()
+        if (before != null && before != lookStamp(null)) { packs.forgetResources(); looks.clear(); _epoch.value++ }
+    }
 
-    /** An app or pack was updated: its pictures are drawn again (new file names). */
-    fun forget(pkg: String) { stamps.remove(pkg) }
+    /** An app or pack was updated or removed: its pictures are drawn again. */
+    fun forget(pkg: String) {
+        stamps.remove(pkg); tones.remove(pkg); packs.forget(pkg)
+        looks.keys.removeAll { it.startsWith("$pkg@") }
+        _epoch.value++
+    }
+
+    private companion object {
+        /** Raise when icons are drawn differently, so pictures kept from older versions are not used. */
+        const val DRAWING = 2
+    }
 }
 
 /** Shapes adaptive icons can be cut into (launchers on ColorOS/OxygenOS can't change it). */

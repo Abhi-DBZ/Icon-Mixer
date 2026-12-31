@@ -13,12 +13,12 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import com.iconforge.app.core.IconLoader
+import com.iconforge.app.core.IconLook
 import com.iconforge.app.core.IconPacks
 import com.iconforge.app.core.IconSrc
 import com.iconforge.app.core.ThemeRepository
 import com.iconforge.app.data.AppDatabase
 import com.iconforge.app.data.MappingEntity
-import com.iconforge.app.data.Settings
 import com.iconforge.app.data.Source
 import com.iconforge.app.data.ThemeEntity
 import java.io.ByteArrayOutputStream
@@ -30,12 +30,18 @@ import java.security.PrivateKey
 import java.security.cert.X509Certificate
 import java.util.Date
 import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import javax.security.auth.x500.X500Principal
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -50,6 +56,8 @@ class RenderedTheme(
     val collage: PackIcon?,
     val calendars: List<PackCalendar> = emptyList(),
     val live: LiveBundle? = null,
+    /** Your own pictures as you picked them (file name in the ZIP → file), so an import is not shaped twice. */
+    val pictures: Map<String, File> = emptyMap(),
 )
 
 /** Turns a theme into an installable icon-pack APK or a ZIP backup, and imports them back. */
@@ -59,9 +67,11 @@ class PackExporter(
     private val packs: IconPacks,
     private val loader: IconLoader,
     private val repo: ThemeRepository,
-    private val settings: Settings,
 ) {
-    private val exportDir get() = File(context.cacheDir, "exports").apply { mkdirs() }
+    /** Each theme builds in its own folder, so one build never removes another one's file. */
+    private fun exportDir(themeId: Long) = File(context.cacheDir, "exports/$themeId").apply { mkdirs() }
+    /** One build at a time: they are heavy, and two would fight over memory. */
+    private val buildLock = Mutex()
 
     fun packageNameFor(theme: ThemeEntity) = "$PACK_PREFIX${theme.packSuffix}"
 
@@ -118,7 +128,21 @@ class PackExporter(
         )
     }
 
-    companion object { const val PACK_PREFIX = "com.iconforge.pack." }
+    companion object {
+        const val PACK_PREFIX = "com.iconforge.pack."
+        /** A pack's versionCode is the time its build started, in seconds after this. */
+        private const val VERSION_EPOCH = 1_700_000_000L
+    }
+
+    /** When the pack installed for this theme was built, or null when it isn't installed. */
+    private fun installedBuildTime(t: ThemeEntity): Long? = runCatching {
+        val pi = context.packageManager.getPackageInfo(packageNameFor(t), 0)
+        (androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(pi) + VERSION_EPOCH) * 1000 + 999
+    }.getOrNull()
+
+    /** The theme has changes that the pack on the phone (or the saved file) doesn't have yet. */
+    fun isWaiting(t: ThemeEntity): Boolean =
+        installedBuildTime(t)?.let { t.updatedAt > it } ?: (t.exportCount > 0 && t.updatedAt > t.lastExportedAt)
 
     // ------------------------------------------------------------ render
 
@@ -128,11 +152,10 @@ class PackExporter(
      */
     suspend fun render(themeId: Long, progress: (Float, String) -> Unit, forApk: Boolean = false, live: Boolean = false): RenderedTheme = withContext(Dispatchers.Default) {
         val theme = db.themes().get(themeId) ?: error("Theme not found")
-        val size = settings.exportSize.value
-        val shape = com.iconforge.app.core.IconShape.of(theme.iconShape)
-        val fg = theme.iconScale
+        val size = theme.iconSize
+        val look = IconLook.of(theme)
         // Flat tiles: every icon on a plain colour tile (pictures only, so no live copies).
-        val tile = com.iconforge.app.core.FlatTile.of(theme)
+        val tile = look.tile
         // Own colour for live Material You icons: wallpaper colour references become fixed colours.
         val iconPalette = theme.iconColour?.let { IconPalette.forSeed(it) }
         val apps = db.apps().all().associateBy { it.componentKey }
@@ -149,6 +172,7 @@ class PackExporter(
         val copiers = HashMap<String, LiveCopier?>()
         val sources = ArrayList<SourceRes>()
         val previews = ArrayList<IconSrc>()
+        val pictures = LinkedHashMap<String, File>()
 
         fun copier(pack: String): LiveCopier? = copiers.getOrPut(pack) {
             runCatching {
@@ -176,8 +200,8 @@ class PackExporter(
             bySource[src.key]?.let { return it }
             // Draw in light and dark mode; keep the dark picture only when it differs
             // (packs with day/night icons), so the launcher can switch with the phone's theme.
-            val bmp = loader.renderForExport(src, size, shape, night = false, fgScale = fg, tile = tile) ?: return null
-            val dark = loader.renderForExport(src, size, shape, night = true, fgScale = fg, tile = tile)?.takeIf { !it.sameAs(bmp) }
+            val bmp = loader.renderForExport(src, size, look, night = false) ?: return null
+            val dark = loader.renderForExport(src, size, look, night = true)?.takeIf { !it.sameAs(bmp) }
             val name = unique(base)
             icons += PackIcon(name, bmp.png(), dark?.png())
             bySource[src.key] = name
@@ -192,7 +216,7 @@ class PackExporter(
             val c = copier(pack) ?: return null
             val name = unique(base)
             // With a theme shape, adaptive icons are rewritten already cut to it (still live).
-            val ok = c.collect(drawable, name, bundle, shape = ShapePaths.svg(shape.name), shapeAll = settings.shapeAllIcons.value, scale = fg)
+            val ok = c.collect(drawable, name, bundle, shape = ShapePaths.svg(look.shape.name), shapeAll = look.shapeAll, scale = look.scale)
             return if (ok) name.also { liveBySource[k] = it } else { names.remove(name); null }
         }
 
@@ -200,10 +224,26 @@ class PackExporter(
         (maps.mapNotNull { it.iconPack } + listOfNotNull(theme.basePack)).distinct().forEach { packs.load(it) }
 
         maps.forEachIndexed { i, m ->
+            ensureActive()
             if (i % 5 == 0) progress(i.toFloat() / maps.size.coerceAtLeast(1) * 0.85f, "Drawing icons ${i + 1}/${maps.size}")
             val app = apps[m.componentKey]
             val src = IconSrc.of(m, app) ?: return@forEachIndexed
             if (m.source == Source.ORIGINAL && app == null) return@forEachIndexed
+            fun remember(icon: String?) {
+                jsonMaps.put(JSONObject().apply {
+                    put("component", m.componentKey); put("package", m.packageName); put("source", m.source)
+                    put("pack", m.iconPack ?: JSONObject.NULL); put("drawable", m.iconResource ?: JSONObject.NULL)
+                    put("manual", m.isManual); icon?.let { put("icon", it) }
+                    if (m.scale != 1f) put("scale", m.scale.toDouble())
+                    m.bgColor?.let { put("plate", it) }
+                    if (m.isGuess) put("review", true)
+                    app?.let { put("label", it.label) }
+                    if (!forApk && m.source == Source.CUSTOM && m.customPath != null) File(m.customPath).takeIf { it.exists() }?.let { f ->
+                        val name = "t${theme.id}_${f.name}"
+                        pictures[name] = f; put("picture", name)
+                    }
+                })
+            }
             val base = when (m.source) {
                 Source.PACK -> ApkBuilder.resName(m.iconResource ?: m.packageName)
                 Source.CUSTOM -> "custom_" + ApkBuilder.resName(m.packageName)
@@ -211,7 +251,12 @@ class PackExporter(
             }
             // Pack icons only; adjusted ones (size / plate) are pictures.
             val canLive = forApk && live && tile == null && m.source == Source.PACK && m.scale == 1f && m.bgColor == null
-            val res = (if (canLive) addLive(m.iconPack!!, m.iconResource!!, base) else null) ?: addIcon(src, base) ?: return@forEachIndexed
+            val res = (if (canLive) addLive(m.iconPack!!, m.iconResource!!, base) else null) ?: addIcon(src, base)
+            if (res == null) {
+                // Its pack is not on the phone now; a backup still remembers the choice.
+                if (m.source == Source.PACK) remember(null)
+                return@forEachIndexed
+            }
             if (previews.size < 4) previews += src
             val cls = m.componentKey.substringAfter('/')
             outMaps += PackMapping(m.packageName, cls, res)
@@ -225,23 +270,23 @@ class PackExporter(
                     val newPrefix = "cal_" + ApkBuilder.resName(m.packageName) + "_"
                     val ok = (1..31).all { d ->
                         val n = newPrefix + d
-                        names.add(n) && loader.renderForExport(IconSrc.Pack(m.iconPack, prefix + d), size, shape, fgScale = fg, tile = tile)
-                            ?.let { icons += PackIcon(n, it.png()); true } == true
+                        // Same size, plate and dark version as the app's normal icon.
+                        val day = IconSrc.of(m.copy(iconResource = prefix + d), app)!!
+                        val light = loader.renderForExport(day, size, look, night = false)
+                        if (light == null || !names.add(n)) return@all false
+                        val dark = loader.renderForExport(day, size, look, night = true)?.takeIf { !it.sameAs(light) }
+                        icons += PackIcon(n, light.png(), dark?.png())
+                        true
                     }
                     if (ok) calendars += PackCalendar(m.packageName, cls, newPrefix)
                 }
             }
-            jsonMaps.put(JSONObject().apply {
-                put("component", m.componentKey); put("package", m.packageName); put("source", m.source)
-                put("pack", m.iconPack ?: JSONObject.NULL); put("drawable", m.iconResource ?: JSONObject.NULL)
-                put("manual", m.isManual); put("icon", res)
-                app?.let { put("label", it.label) }
-            })
+            remember(res)
         }
 
         // Optional: carry the whole base pack, so apps installed later are themed too.
         val base = repo.themePack(themeId)
-        if (settings.includeWholePack.value && base != null) {
+        if (theme.wholePack && base != null) {
             val pack = packs.load(base)
             if (pack != null) {
                 val done = outMaps.map { "${it.packageName}/${it.activityName}" }.toHashSet()
@@ -251,6 +296,7 @@ class PackExporter(
                 val pictures = entries.map { pack.canonical(it.value) }.distinct().size
                 val copied = HashSet<String>()
                 entries.forEach { (comp, drawable0) ->
+                    ensureActive()
                     val drawable = pack.canonical(drawable0)
                     if (copied.add(drawable) && copied.size % 25 == 0)
                         progress(0.85f * (copied.size.toFloat() / pictures), "Copying ${pack.label} ${copied.size}/$pictures")
@@ -264,17 +310,19 @@ class PackExporter(
 
         progress(0.88f, "Packing")
         sources.forEach { it.close() }
-        val previewPngs = previews.mapNotNull { loader.renderForExport(it, size, shape, fgScale = fg, tile = tile)?.png() }
+        val previewPngs = previews.mapNotNull { loader.renderForExport(it, size, look, night = false)?.png() }
         val collage = previewPngs.takeIf { it.isNotEmpty() }?.let { PackIcon(unique("ic_pack_preview"), collage(it, size)) }
         val json = JSONObject().apply {
-            put("format", "iconforge-theme"); put("version", 1)
+            put("format", "iconforge-theme"); put("version", 2)
             put("name", theme.name); put("createdAt", theme.createdAt); put("exportedAt", System.currentTimeMillis())
             put("basePack", theme.basePack ?: JSONObject.NULL); put("iconSize", size); put("iconShape", theme.iconShape); put("iconScale", theme.iconScale.toDouble())
+            put("basePinned", theme.basePinned); put("liveColours", theme.liveColours)
+            put("shapeAll", theme.shapeAll); put("wholePack", theme.wholePack)
             theme.iconColour?.let { put("iconColour", it) }
             theme.tileColour?.let { put("tileColour", it); put("tileGlyph", theme.tileGlyph ?: JSONObject.NULL) }
             put("packageName", packageNameFor(theme)); put("mappings", jsonMaps)
         }
-        RenderedTheme(theme, packageNameFor(theme), icons, outMaps, json, collage, calendars, bundle.takeIf { !it.isEmpty })
+        RenderedTheme(theme, packageNameFor(theme), icons, outMaps, json, collage, calendars, bundle.takeIf { !it.isEmpty }, pictures)
     }
 
     private fun Bitmap.png(): ByteArray = ByteArrayOutputStream().also { compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
@@ -294,13 +342,15 @@ class PackExporter(
     // ------------------------------------------------------------ APK
 
     /** Builds and signs the pack. Returns the APK in the app's cache. */
-    suspend fun buildApk(themeId: Long, progress: (Float, String) -> Unit): File {
+    suspend fun buildApk(themeId: Long, progress: (Float, String) -> Unit): File = buildLock.withLock {
         adoptSameNamePack(themeId)
-        val r = render(themeId, progress, forApk = true, live = settings.liveColours.value)
-        return withContext(Dispatchers.IO) {
+        // Taken before drawing starts, so a change made during the build still counts as waiting.
+        val vc = ((System.currentTimeMillis() / 1000) - VERSION_EPOCH).toInt().coerceAtLeast(1)
+        val live = db.themes().get(themeId)?.liveColours == true
+        val r = render(themeId, progress, forApk = true, live = live)
+        withContext(Dispatchers.IO) {
             progress(0.92f, "Building APK")
             val icons = r.icons + listOfNotNull(r.collage)
-            val vc = ((System.currentTimeMillis() / 1000) - 1_700_000_000L).toInt().coerceAtLeast(1)
             val spec = PackSpec(
                 packageName = r.packageName,
                 label = r.theme.name,
@@ -313,15 +363,16 @@ class PackExporter(
                 calendars = r.calendars,
                 live = r.live,
             )
-            exportDir.listFiles()?.filter { it.isFile }?.forEach { it.delete() }
-            val unsigned = File(exportDir, "unsigned.apk")
-            val signed = File(exportDir, fileName(r.theme.name) + ".apk")
+            val dir = exportDir(themeId)
+            dir.listFiles()?.forEach { it.delete() }
+            val unsigned = File(dir, "unsigned.apk")
+            val signed = File(dir, fileName(r.theme.name) + ".apk")
             ApkBuilder.buildUnsigned(spec, unsigned)
             progress(0.97f, "Signing")
             val (key, cert) = PackSigner.keyAndCert()
             ApkBuilder.sign(unsigned, signed, key, listOf(cert))
             unsigned.delete()
-            repo.markExported(themeId)
+            repo.markBuilt(themeId)
             progress(1f, "Done")
             signed
         }
@@ -331,7 +382,7 @@ class PackExporter(
      * Hands the APK to the system installer. With [silent] (Android 12+) an update of a pack
      * this app installed earlier goes through without the confirm screen.
      */
-    fun install(apk: File, silent: Boolean = false, selfUpdate: Boolean = false) {
+    fun install(apk: File, silent: Boolean = false, selfUpdate: Boolean = false, themeId: Long = 0L) {
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         if (silent && Build.VERSION.SDK_INT >= 31) {
@@ -345,6 +396,7 @@ class PackExporter(
             }
             val intent = Intent(context, InstallResultReceiver::class.java).putExtra(InstallResultReceiver.EXTRA_SILENT, silent)
                 .putExtra(InstallResultReceiver.EXTRA_SELF, selfUpdate)
+                .putExtra(InstallResultReceiver.EXTRA_THEME, themeId)
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
             s.commit(PendingIntent.getBroadcast(context, id, intent, flags).intentSender)
@@ -363,6 +415,9 @@ class PackExporter(
                 ZipOutputStream(os.buffered()).use { zip ->
                     zip.putNextEntry(ZipEntry("theme.json")); zip.write(r.json.toString(2).toByteArray()); zip.closeEntry()
                     r.icons.forEach { zip.putNextEntry(ZipEntry("icons/${it.resName}.png")); zip.write(it.png); zip.closeEntry() }
+                    r.pictures.forEach { (name, f) ->
+                        zip.putNextEntry(ZipEntry("pictures/$name")); f.inputStream().use { it.copyTo(zip) }; zip.closeEntry()
+                    }
                 }
             }
             progress(1f, "Done")
@@ -387,27 +442,40 @@ class PackExporter(
      * any icon-pack APK/ZIP with an appfilter.xml and PNG icons. Returns the new theme id.
      */
     suspend fun import(uri: Uri): Long = withContext(Dispatchers.IO) {
-        val files = HashMap<String, ByteArray>()
-        context.contentResolver.openInputStream(uri)!!.use { input ->
-            ZipInputStream(input.buffered()).use { zip ->
-                var e = zip.nextEntry
-                while (e != null) {
-                    val n = e.name
-                    if (!e.isDirectory && (n.endsWith(".json") || n.endsWith(".png") || n.endsWith(".webp") || n.endsWith("appfilter.xml"))) {
-                        files[n] = zip.readBytes()
-                    }
-                    e = zip.nextEntry
-                }
+        // Copied to a file first, so its pictures are read one by one: a big backup never has to fit in memory.
+        val copy = File.createTempFile("import", ".zip", context.cacheDir)
+        try {
+            (context.contentResolver.openInputStream(uri) ?: error("Couldn't open that file")).use { i -> copy.outputStream().use { i.copyTo(it) } }
+            val zip = try { ZipFile(copy) } catch (e: java.io.IOException) { error("That file is not a theme ZIP or an icon pack") }
+            ThemeZip(zip).use { files ->
+                val json = (files.text("theme.json") ?: files.text("assets/iconforge/theme.json"))?.let { JSONObject(it) }
+                if (json != null) importJson(json, files) else importAppfilter(files)
             }
-        }
-        val json = (files["theme.json"] ?: files["assets/iconforge/theme.json"])?.let { JSONObject(String(it)) }
-        if (json != null) importJson(json, files) else importAppfilter(files)
+        } finally { copy.delete() }
     }
 
-    private fun iconBytes(files: Map<String, ByteArray>, name: String): ByteArray? =
-        files["icons/$name.png"] ?: files.entries.firstOrNull {
-            it.key.startsWith("res/") && it.key.substringAfterLast('/').substringBeforeLast('.') == name
-        }?.value
+    /** A backup or pack file opened for import. */
+    private class ThemeZip(private val zip: ZipFile) : AutoCloseable {
+        /** Resource name → its picture (the light one, when there are two). */
+        private val res: Map<String, ZipEntry> by lazy {
+            val out = HashMap<String, ZipEntry>()
+            for (e in zip.entries()) {
+                val n = e.name
+                if (e.isDirectory || !n.startsWith("res/") || !(n.endsWith(".png") || n.endsWith(".webp"))) continue
+                val key = n.substringAfterLast('/').substringBeforeLast('.')
+                val cur = out[key]
+                val night = "-night" in n
+                if (cur == null || (!night && ("-night" in cur.name || e.size > cur.size))) out[key] = e
+            }
+            out
+        }
+
+        private fun read(e: ZipEntry?): ByteArray? = e?.let { zip.getInputStream(it).use { i -> i.readBytes() } }
+        fun text(name: String): String? = read(zip.getEntry(name))?.let { String(it) }
+        fun icon(name: String): ByteArray? = read(zip.getEntry("icons/$name.png") ?: res[name])
+        fun picture(name: String): ByteArray? = read(zip.getEntry("pictures/$name"))
+        override fun close() = zip.close()
+    }
 
     private suspend fun uniqueName(base: String): String {
         val existing = db.themes().all().map { it.name }.toSet()
@@ -417,16 +485,25 @@ class PackExporter(
         return "$base ($i)"
     }
 
-    private suspend fun importJson(json: JSONObject, files: Map<String, ByteArray>): Long {
+    private suspend fun importJson(json: JSONObject, files: ThemeZip): Long {
         val base = json.optString("basePack").takeIf { it.isNotEmpty() && it != "null" && packs.load(it) != null }
         val id = repo.createTheme(uniqueName(json.optString("name", "Imported theme")), null)
         // Keep updating the pack this theme was exported as, when it's installed here.
         json.optString("packageName").takeIf { it.startsWith(PACK_PREFIX) }?.let { repo.setPackSuffix(id, it.removePrefix(PACK_PREFIX)) }
-        if (base != null) repo.setBasePack(id, base)
-        json.optString("iconShape").takeIf { it.isNotEmpty() }?.let { repo.setIconShape(id, it) }
-        if (json.has("iconColour")) repo.setIconColour(id, json.optInt("iconColour"))
-        if (json.has("tileColour")) repo.setTile(id, json.optInt("tileColour"), if (json.isNull("tileGlyph")) null else json.optInt("tileGlyph"))
-        json.optDouble("iconScale", 1.0).toFloat().takeIf { it in 0.5f..1.5f && it != 1f }?.let { repo.setIconScale(id, it) }
+        if (base != null) repo.setBasePack(id, base, pinned = json.optBoolean("basePinned", false))
+        repo.setOptions(id) { t ->
+            t.copy(
+                iconShape = json.optString("iconShape").ifEmpty { t.iconShape },
+                iconColour = if (json.has("iconColour")) json.optInt("iconColour") else null,
+                tileColour = if (json.has("tileColour")) json.optInt("tileColour") else null,
+                tileGlyph = if (json.has("tileColour") && !json.isNull("tileGlyph")) json.optInt("tileGlyph") else null,
+                iconScale = json.optDouble("iconScale", 1.0).toFloat().takeIf { it in 0.5f..1.5f } ?: 1f,
+                iconSize = json.optInt("iconSize", t.iconSize).takeIf { it in listOf(128, 192, 256) } ?: t.iconSize,
+                liveColours = json.optBoolean("liveColours", false),
+                shapeAll = json.optBoolean("shapeAll", false),
+                wholePack = json.optBoolean("wholePack", false),
+            )
+        }
         val dir = File(repo.customDir, "t$id").apply { mkdirs() }
         val arr = json.optJSONArray("mappings") ?: JSONArray()
         val out = ArrayList<MappingEntity>()
@@ -439,15 +516,29 @@ class PackExporter(
             val pack = o.optString("pack").takeIf { it.isNotEmpty() && it != "null" }
             val drawable = o.optString("drawable").takeIf { it.isNotEmpty() && it != "null" }
             val loaded = pack?.let { packs.load(it) }
+            val scale = o.optDouble("scale", 1.0).toFloat().takeIf { it in 0.3f..2f } ?: 1f
+            val plate = if (o.has("plate")) o.optInt("plate") else null
+            val review = o.optBoolean("review", false)
+            // Size and plate go on icons that are drawn again here. Ready-made pictures already have them.
+            fun fresh(source: String, pack: String?, drawable: String?, path: String? = null) =
+                MappingEntity(id, comp, pkg, source, pack, drawable, path, manual, isGuess = review, scale = scale, bgColor = plate)
             out += when {
                 source == Source.PACK && loaded != null && drawable != null && loaded.drawableId(drawable) != 0 ->
-                    MappingEntity(id, comp, pkg, Source.PACK, pack, drawable, null, manual)
-                source == Source.ORIGINAL -> MappingEntity(id, comp, pkg, Source.ORIGINAL, null, null, null, manual)
+                    fresh(Source.PACK, pack, drawable)
+                source == Source.ORIGINAL -> fresh(Source.ORIGINAL, null, null)
+                source == Source.GENERATED && loaded != null -> fresh(Source.GENERATED, pack, null)
                 else -> {
-                    val icon = o.optString("icon")
-                    val bytes = iconBytes(files, icon) ?: continue
-                    val f = File(dir, "${ApkBuilder.resName(icon)}.png").apply { if (!exists()) writeBytes(bytes) }
-                    MappingEntity(id, comp, pkg, Source.CUSTOM, pack, drawable, f.path, manual)
+                    val picture = o.optString("picture").takeIf { it.isNotEmpty() }
+                    val raw = picture?.let { files.picture(it) }
+                    if (raw != null) {
+                        val f = File(dir, "${ApkBuilder.resName(picture.substringBeforeLast('.'))}.png").apply { if (!exists()) writeBytes(raw) }
+                        fresh(Source.CUSTOM, pack, drawable, f.path)
+                    } else {
+                        val icon = o.optString("icon")
+                        val bytes = files.icon(icon) ?: continue
+                        val f = File(dir, "${ApkBuilder.resName(icon)}.png").apply { if (!exists()) writeBytes(bytes) }
+                        MappingEntity(id, comp, pkg, Source.CUSTOM, pack, drawable, f.path, manual, isGuess = review)
+                    }
                 }
             }
         }
@@ -456,8 +547,8 @@ class PackExporter(
         return id
     }
 
-    private suspend fun importAppfilter(files: Map<String, ByteArray>): Long {
-        val xml = (files["assets/appfilter.xml"] ?: files["appfilter.xml"])?.let { String(it) }
+    private suspend fun importAppfilter(files: ThemeZip): Long {
+        val xml = (files.text("assets/appfilter.xml") ?: files.text("appfilter.xml"))
             ?: error("No theme.json or appfilter.xml in this file")
         val id = repo.createTheme(uniqueName("Imported pack"), null)
         val dir = File(repo.customDir, "t$id").apply { mkdirs() }
@@ -466,7 +557,7 @@ class PackExporter(
         re.findAll(xml).forEach { m ->
             val (pkg, clsRaw, icon) = m.destructured
             val cls = if (clsRaw.startsWith(".")) pkg + clsRaw else clsRaw
-            val bytes = iconBytes(files, icon) ?: return@forEach
+            val bytes = files.icon(icon) ?: return@forEach
             val f = File(dir, "${ApkBuilder.resName(icon)}.png").apply { if (!exists()) writeBytes(bytes) }
             out += MappingEntity(id, "$pkg/$cls", pkg, Source.CUSTOM, null, icon, f.path, isManual = true)
         }
@@ -501,9 +592,10 @@ object PackSigner {
 
 /** Result of a PackageInstaller session; shows the confirm screen and reports the outcome. */
 class InstallResultReceiver : BroadcastReceiver() {
-    companion object { const val EXTRA_SILENT = "silent"; const val EXTRA_SELF = "self" }
+    companion object { const val EXTRA_SILENT = "silent"; const val EXTRA_SELF = "self"; const val EXTRA_THEME = "theme" }
 
     override fun onReceive(context: Context, intent: Intent) {
+        val silent = intent.getBooleanExtra(EXTRA_SILENT, false)
         when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 @Suppress("DEPRECATION")
@@ -512,14 +604,21 @@ class InstallResultReceiver : BroadcastReceiver() {
                 confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 // Activities can't be started from the background: ask via a notification instead.
                 if (com.iconforge.app.AppState.foreground) context.startActivity(confirm)
-                else com.iconforge.app.Notifications.packUpdate(context, "Update your icon pack",
-                    "New icons are ready. Tap to install the update.", confirm)
+                else com.iconforge.app.Notifications.packUpdate(context, "Your icon pack is ready",
+                    "Tap to install it.", confirm)
             }
             PackageInstaller.STATUS_SUCCESS -> {
                 if (intent.getBooleanExtra(EXTRA_SELF, false)) return
-                InstallEvents.emit("Icon pack installed. Now pick it in your launcher's icon settings.")
-                if (!com.iconforge.app.AppState.foreground && intent.getBooleanExtra(EXTRA_SILENT, false)) {
-                    com.iconforge.app.Notifications.packUpdate(context, "Icon pack updated", "New apps now have icons on your home screen.", null)
+                val theme = intent.getLongExtra(EXTRA_THEME, 0L)
+                val app = context.applicationContext as com.iconforge.app.IconForgeApp
+                val wait = goAsync()
+                app.scope.launch {
+                    try { if (theme != 0L) app.repo.markDelivered(theme) } finally { wait.finish() }
+                    InstallEvents.installed(theme, steps = !silent)
+                }
+                InstallEvents.emit(if (silent) "Your icon pack is up to date" else "Icon pack installed")
+                if (!com.iconforge.app.AppState.foreground && silent) {
+                    com.iconforge.app.Notifications.packUpdate(context, "Icon pack updated", "Your home screen has the new icons.", null)
                 }
             }
             PackageInstaller.STATUS_FAILURE_ABORTED -> InstallEvents.emit("Install cancelled")
@@ -535,4 +634,36 @@ object InstallEvents {
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val events: SharedFlow<String> = _events
     fun emit(msg: String) { _events.tryEmit(msg) }
+
+    private val _count = MutableStateFlow(0)
+    /** Goes up after every installed pack, so screens look again at what is on the phone. */
+    val count: StateFlow<Int> = _count
+    private val _steps = MutableStateFlow(0L)
+    /** Theme whose pack was just installed by hand: its Export page shows how to switch it on. */
+    val steps: StateFlow<Long> = _steps
+
+    fun installed(themeId: Long, steps: Boolean) { if (steps) _steps.value = themeId; _count.value++ }
+    fun stepsDone() { _steps.value = 0L }
+}
+
+/** What is being built, or was built last, per theme. Lives as long as the app, not one screen. */
+data class PackBuild(
+    val working: Boolean = false, val progress: Float = 0f, val text: String = "",
+    /** The finished pack, ready to install, save or share. */
+    val file: File? = null,
+    val message: String? = null, val failed: Boolean = false,
+)
+
+object PackBuilds {
+    private val _all = MutableStateFlow<Map<Long, PackBuild>>(emptyMap())
+    val all: StateFlow<Map<Long, PackBuild>> = _all
+
+    @Synchronized fun set(themeId: Long, change: (PackBuild) -> PackBuild) {
+        _all.value = _all.value + (themeId to change(_all.value[themeId] ?: PackBuild()))
+    }
+
+    fun start(themeId: Long, text: String) = set(themeId) { it.copy(working = true, progress = 0f, text = text, file = null, message = null, failed = false) }
+    fun progress(themeId: Long, p: Float, text: String) = set(themeId) { it.copy(working = true, progress = p, text = text) }
+    fun say(themeId: Long, message: String, failed: Boolean = false) =
+        set(themeId) { it.copy(working = false, message = message, failed = failed) }
 }

@@ -32,7 +32,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.staticCompositionLocalOf
+import com.iconforge.app.core.IconLook
 import com.iconforge.app.core.IconShape
+import com.iconforge.app.core.PackTone
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.activity.enableEdgeToEdge
 import com.iconforge.app.app
 import com.iconforge.app.core.Coverage
 import com.iconforge.app.core.IconSrc
@@ -92,19 +97,51 @@ fun IconForgeTheme(settings: Settings, content: @Composable () -> Unit) {
             style = if (seed == MONO_SEED) com.materialkolor.PaletteStyle.Monochrome else com.materialkolor.PaletteStyle.TonalSpot)
     }
     if (dark && black) scheme = scheme.pureBlack()
-    MaterialTheme(colorScheme = scheme, content = content)
+    SystemBars(dark)
+    CompositionLocalProvider(LocalAppDark provides dark) { MaterialTheme(colorScheme = scheme, content = content) }
+}
+
+/** The app's own light/dark mode (Settings → Theme), which may differ from the phone's. */
+val LocalAppDark = staticCompositionLocalOf { false }
+
+/** Clock and battery in white on [dark] pages, in black on light ones. [after]: mode to go back to when the page closes. */
+@Composable
+fun SystemBars(dark: Boolean, after: Boolean? = null) {
+    val act = androidx.activity.compose.LocalActivity.current as? androidx.activity.ComponentActivity ?: return
+    fun apply(on: Boolean) {
+        val none = android.graphics.Color.TRANSPARENT
+        val style = if (on) androidx.activity.SystemBarStyle.dark(none) else androidx.activity.SystemBarStyle.light(none, none)
+        act.enableEdgeToEdge(style, style)
+    }
+    androidx.compose.runtime.DisposableEffect(act, dark) {
+        apply(dark)
+        onDispose { after?.let { apply(it) } }
+    }
 }
 
 // ------------------------------------------------------------------ icons
 
-/** Shape adaptive icons are previewed in (set per screen from the theme being edited). */
-val LocalIconShape = staticCompositionLocalOf { IconShape.DEFAULT }
+/** How icons are drawn (shape, size, tiles), set per screen from the theme being shown. */
+val LocalIconLook = staticCompositionLocalOf { IconLook.PLAIN }
 
-/** Size of the icon inside [LocalIconShape] (theme setting; 1 = as designed). */
-val LocalIconScale = staticCompositionLocalOf { 1f }
+/** Colour to put behind a pack's icons so that all-white or all-black ones can be seen; null = none needed. */
+@Composable
+fun plateFor(tone: PackTone): Color? {
+    val light = MaterialTheme.colorScheme.surface.luminance() > 0.4f
+    return when {
+        tone == PackTone.WHITE && light -> Color.Black
+        tone == PackTone.BLACK && !light -> Color(0xFFF1F1F4)
+        else -> null
+    }
+}
 
-/** Flat tiles of the theme being shown (null = off). */
-val LocalIconTile = staticCompositionLocalOf<com.iconforge.app.core.FlatTile?> { null }
+/** Plate for the icons a theme takes from [pack]: white packs on black, none when the theme has tiles of its own. */
+@Composable
+fun packPlate(pack: String?, look: IconLook): Color? {
+    val icons = LocalContext.current.app.icons
+    val tone by produceState(PackTone.MIXED, pack) { value = pack?.let { icons.packTone(it) } ?: PackTone.MIXED }
+    return if (look.tile == null) plateFor(tone) else null
+}
 
 /** Light/dark mode icons are drawn in (null = the phone's mode); the home preview switches it. */
 val LocalIconNight = staticCompositionLocalOf<Boolean?> { null }
@@ -112,15 +149,15 @@ val LocalIconNight = staticCompositionLocalOf<Boolean?> { null }
 /** Loads an icon asynchronously through the shared cache. */
 @Composable
 fun IconImage(src: IconSrc?, size: Dp, modifier: Modifier = Modifier, dim: Boolean = false,
-              shape: IconShape = LocalIconShape.current, fgScale: Float = LocalIconScale.current,
-              tile: com.iconforge.app.core.FlatTile? = LocalIconTile.current) {
+              look: IconLook = LocalIconLook.current) {
     val ctx = LocalContext.current
     val px = with(LocalDensity.current) { size.roundToPx() }.coerceIn(24, 384)
     val loader = ctx.app.icons
     val night = LocalIconNight.current
-    val bmp by produceState<ImageBitmap?>(src?.let { loader.peek(it, px, shape, night, fgScale, tile)?.asImageBitmap() }, src?.key, px, shape, night, fgScale, tile) {
-        value = src?.let { loader.peek(it, px, shape, night, fgScale, tile)?.asImageBitmap() }
-        if (src != null && value == null) value = loader.bitmap(src, px, shape, night, fgScale, tile)?.asImageBitmap()
+    val epoch by loader.epoch.collectAsState()       // dark mode, wallpaper or an update: draw again
+    val bmp by produceState<ImageBitmap?>(src?.let { loader.peek(it, px, look, night)?.asImageBitmap() }, src?.key, px, look, night, epoch) {
+        val ready = src?.let { loader.peek(it, px, look, night)?.asImageBitmap() }
+        value = if (src != null && ready == null) loader.bitmap(src, px, look, night)?.asImageBitmap() else ready
     }
     Box(modifier.size(size), contentAlignment = Alignment.Center) {
         val b = bmp
@@ -244,7 +281,7 @@ fun ShapeDialog(current: IconShape, sample: IconSrc?, onDismiss: () -> Unit, onP
                             .clickable { onPick(s.name) }.padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        IconImage(sample, 40.dp, shape = s)
+                        IconImage(sample, 40.dp, look = IconLook(s))
                         Gap(w = 14.dp)
                         Text(s.label, style = MaterialTheme.typography.bodyLarge)
                     }

@@ -27,6 +27,7 @@ import com.iconforge.app.core.ThemeRepository
 import com.iconforge.app.data.AppDatabase
 import com.iconforge.app.data.InstalledApp
 import com.iconforge.app.data.Settings
+import com.iconforge.app.export.PackBuilds
 import com.iconforge.app.export.PackExporter
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
@@ -54,23 +55,45 @@ class IconForgeApp : Application() {
         settings = Settings(this)
         packs = IconPacks(this)
         scanner = AppScanner(this)
-        icons = IconLoader(this, packs, settings)
+        icons = IconLoader(this, packs)
         repo = ThemeRepository(this, db, packs, scanner, settings)
-        exporter = PackExporter(this, db, packs, icons, repo, settings)
+        exporter = PackExporter(this, db, packs, icons, repo)
 
         Notifications.createChannel(this)
         NewAppWorker.schedule(this)
         UpdateCheckWorker.schedule(this)
-        scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { icons.trimDiskCache() } }
+        scope.launch(Dispatchers.IO) { runCatching { icons.trimDiskCache() }; runCatching { repo.purgeUnusedImages() } }
+        applyNightMode()
+        scope.launch { settings.themeMode.collect { applyNightMode() } }
 
         // While the app process is alive, react to installs immediately.
         getSystemService(LauncherApps::class.java).registerCallback(object : LauncherApps.Callback() {
             override fun onPackageAdded(packageName: String, user: UserHandle) { icons.forget(packageName); changed(user) }
-            override fun onPackageRemoved(packageName: String, user: UserHandle) = changed(user)
+            override fun onPackageRemoved(packageName: String, user: UserHandle) { icons.forget(packageName); changed(user) }
             override fun onPackageChanged(packageName: String, user: UserHandle) { icons.forget(packageName); changed(user) }
             override fun onPackagesAvailable(names: Array<out String>, user: UserHandle, replacing: Boolean) = changed(user)
             override fun onPackagesUnavailable(names: Array<out String>, user: UserHandle, replacing: Boolean) = changed(user)
         })
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        icons.lookChanged()          // dark mode or wallpaper colours: icons are drawn again
+    }
+
+    /** Tells Android the app's own Light / Dark choice, so the start screen has the right colour too (Android 12+). */
+    private fun applyNightMode() {
+        val mode = settings.themeMode.value
+        if (Build.VERSION.SDK_INT < 31 || settings.systemNightMode == mode) return
+        // Nothing was ever chosen: the app follows the phone already.
+        if (settings.systemNightMode != -1 || mode != Settings.MODE_SYSTEM) {
+            getSystemService(android.app.UiModeManager::class.java).setApplicationNightMode(when (mode) {
+                Settings.MODE_LIGHT -> android.app.UiModeManager.MODE_NIGHT_NO
+                Settings.MODE_DARK -> android.app.UiModeManager.MODE_NIGHT_YES
+                else -> android.app.UiModeManager.MODE_NIGHT_AUTO
+            })
+        }
+        settings.systemNightMode = mode
     }
 
     private fun changed(user: UserHandle) {
@@ -82,8 +105,11 @@ class IconForgeApp : Application() {
         }
     }
 
-    /** Re-scan apps and icon packs; notify about new unthemed apps. */
-    suspend fun syncNow(notify: Boolean) {
+    /**
+     * Re-scan apps and icon packs; notify about new unthemed apps. Every check goes through here,
+     * so whoever finds a new app first, the installed pack is updated.
+     */
+    suspend fun syncNow(notify: Boolean): com.iconforge.app.core.SyncResult {
         runCatching { repo.syncPacks() }
         val r = repo.syncApps()
         if (notify && settings.notifyNewApps.value && r.stillMissing.isNotEmpty()) {
@@ -92,8 +118,15 @@ class IconForgeApp : Application() {
         // New apps got icons: refresh the pack that's on the home screen.
         if (r.activeThemedNew > 0 && settings.autoUpdatePack.value) {
             val theme = db.themes().get(settings.activeTheme.value)
-            if (theme != null && exporter.isInstalled(theme)) PackUpdateWorker.enqueue(this, theme.id)
+            if (theme != null && exporter.isInstalled(theme)) {
+                val gone = repo.goneKeys(theme.id).size
+                // Never take icons off the home screen without asking.
+                if (gone > 0) Notifications.packUpdate(this, "Your icon pack was not updated",
+                    "$gone icons came from an icon pack you removed. Open Icon Mixer to decide.", null)
+                else PackUpdateWorker.enqueue(this, theme.id, auto = true)
+            }
         }
+        return r
     }
 }
 
@@ -102,27 +135,49 @@ object AppState {
     @Volatile var foreground = false
 }
 
-/** Rebuilds the theme's pack and installs it as a silent update (Android 12+). */
+/**
+ * Builds a theme's pack and installs it, whichever screen is open, with the progress on Home and
+ * in the notification shade. "auto" (new apps got icons) waits a moment; an update of a pack this
+ * app installed goes through silently on Android 12+.
+ */
 class PackUpdateWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         val app = applicationContext.app
         val id = inputData.getLong("theme", 0L)
+        val silent = inputData.getBoolean("silent", true)
+        val name = app.db.themes().get(id)?.name ?: return Result.failure()
+        val title = if (silent) "Updating your icon pack" else "Building “$name”"
+        PackBuilds.start(id, title)
+        var shown = -1
         return try {
-            val apk = app.exporter.buildApk(id) { _, _ -> }
-            app.exporter.install(apk, silent = true)
+            val apk = app.exporter.buildApk(id) { p, text ->
+                PackBuilds.progress(id, p, text)
+                val pct = (p * 100).toInt()
+                if (pct / 4 != shown / 4) { shown = pct; Notifications.buildProgress(app, title, text, pct) }
+            }
+            val canInstall = app.packageManager.canRequestPackageInstalls()
+            PackBuilds.set(id) { it.copy(working = false, file = apk, message = if (canInstall) null else "The pack is ready to install") }
+            if (canInstall) app.exporter.install(apk, silent = silent, themeId = id)
             Result.success()
-        } catch (e: Exception) {
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            PackBuilds.set(id) { it.copy(working = false) }
+            throw e
+        } catch (e: Throwable) {          // also "out of memory" on very big packs
+            val why = if (e is OutOfMemoryError) "not enough memory, try a smaller icon size" else e.message ?: e.javaClass.simpleName
+            PackBuilds.say(id, "Couldn't build the pack: $why", failed = true)
+            if (!AppState.foreground) Notifications.packUpdate(app, "Couldn't build “$name”", why, null)
             Result.failure()
-        }
+        } finally { Notifications.buildDone(app) }
     }
 
     companion object {
-        fun enqueue(ctx: Context, themeId: Long) {
+        fun enqueue(ctx: Context, themeId: Long, auto: Boolean = false, silent: Boolean = true) {
+            if (!auto) PackBuilds.start(themeId, "Starting")
             WorkManager.getInstance(ctx).enqueueUniqueWork(
-                "pack-update", androidx.work.ExistingWorkPolicy.REPLACE,
+                "pack-update-$themeId", androidx.work.ExistingWorkPolicy.REPLACE,
                 androidx.work.OneTimeWorkRequestBuilder<PackUpdateWorker>()
-                    .setInitialDelay(5, TimeUnit.SECONDS)
-                    .setInputData(androidx.work.workDataOf("theme" to themeId))
+                    .setInitialDelay(if (auto) 5 else 0, TimeUnit.SECONDS)
+                    .setInputData(androidx.work.workDataOf("theme" to themeId, "silent" to silent))
                     .build(),
             )
         }
@@ -138,6 +193,9 @@ val Context.app: IconForgeApp get() = applicationContext as IconForgeApp
 class NewAppWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         val app = applicationContext.app
+        // Android starts this counter again at every restart, so an old number would hide new apps.
+        val boot = android.provider.Settings.Global.getInt(applicationContext.contentResolver, android.provider.Settings.Global.BOOT_COUNT, 0)
+        if (app.settings.changedPackagesBoot != boot) { app.settings.changedPackagesSeq = 0; app.settings.changedPackagesBoot = boot }
         val seq = app.settings.changedPackagesSeq
         val changes = applicationContext.packageManager.getChangedPackages(seq)
         if (changes == null && seq != 0) return Result.success()
@@ -227,6 +285,23 @@ object Notifications {
                 .apply { description = "When a new version of Icon Mixer is available" },
         )
     }
+
+    private fun allowed(ctx: Context) = Build.VERSION.SDK_INT < 33 ||
+        ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+    /** Quiet progress line while a pack is being built. */
+    fun buildProgress(ctx: Context, title: String, text: String, percent: Int) {
+        if (!allowed(ctx)) return
+        val pi = PendingIntent.getActivity(ctx, 6, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val n = NotificationCompat.Builder(ctx, CHANNEL_PACK)
+            .setSmallIcon(R.drawable.ic_notification).setContentTitle(title).setContentText(text)
+            .setProgress(100, percent, percent <= 0).setOngoing(true).setOnlyAlertOnce(true).setSilent(true).setContentIntent(pi)
+            .build()
+        runCatching { NotificationManagerCompat.from(ctx).notify(1004, n) }
+    }
+
+    fun buildDone(ctx: Context) { NotificationManagerCompat.from(ctx).cancel(1004) }
 
     /** [action] (optional) runs when tapped, e.g. the installer's confirm screen. */
     fun packUpdate(ctx: Context, title: String, text: String, action: Intent?) {

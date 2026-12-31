@@ -30,29 +30,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoFixHigh
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.DriveFileRenameOutline
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.FileDownload
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.GridView
-import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.NewReleases
-import androidx.compose.material.icons.outlined.Palette
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.Card
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.CardDefaults
@@ -96,11 +76,12 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import com.iconforge.app.Routes
 import com.iconforge.app.core.Coverage
-import com.iconforge.app.core.IconShape
+import com.iconforge.app.core.IconLook
 import com.iconforge.app.core.IconSrc
 import com.iconforge.app.data.IconPackEntity
 import com.iconforge.app.data.ThemeEntity
-import com.iconforge.app.export.PackExporter
+import com.iconforge.app.data.isOwn
+import com.iconforge.app.export.InstallEvents
 import com.iconforge.app.switchTab
 import java.text.DateFormat
 import java.util.Date
@@ -123,6 +104,8 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
     val activeMaps by vm.activeMappings.collectAsState()
     val reviewCount = activeMaps.values.count { it.isGuess }
     val ctx = LocalContext.current
+    val askGone by vm.askGone.collectAsState()
+    val offer by vm.packOffer.collectAsState()
 
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.import(uri)
@@ -139,16 +122,16 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
                 title = { Text("Icon Mixer") },
                 actions = {
                     IconButton(onClick = { importer.launch(arrayOf("application/zip", "application/vnd.android.package-archive", "application/octet-stream")) }) {
-                        Icon(Icons.Outlined.FolderOpen, "Import theme")
+                        Icon(AppIcons.Folder, "Import theme")
                     }
-                    IconButton(onClick = { vm.refresh() }) { Icon(Icons.Outlined.Refresh, "Rescan") }
+                    IconButton(onClick = { vm.refresh() }) { Icon(AppIcons.Refresh, "Rescan") }
                 },
             )
         },
         floatingActionButton = {
             if (packs.isNotEmpty()) ExtendedFloatingActionButton(
                 onClick = { showNew = true },
-                icon = { Icon(Icons.Rounded.Add, null) },
+                icon = { Icon(AppIcons.Add, "New theme") }, // the button hides its text from screen readers
                 text = { Text("New theme") },
             )
         },
@@ -163,7 +146,7 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 ) {
                     Row(Modifier.padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.SystemUpdate, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                        Icon(AppIcons.SystemUpdate, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
                         Gap(w = 12.dp)
                         Column(Modifier.weight(1f)) {
                             if (upd is MainViewModel.Update.Available) {
@@ -198,11 +181,11 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
                 item {
                     if (!scanned) Box(Modifier.fillMaxWidth().padding(48.dp)) {}
                     else if (packs.isEmpty()) EmptyState(
-                        Icons.Outlined.Palette, "No icon packs found",
+                        AppIcons.Palette, "No icon packs found",
                         "Install any icon pack from the Play Store (one that works with Nova or Lawnchair), then come back. Icon Mixer reads its icons and fills the gaps.",
                     ) { Button(onClick = { vm.refresh() }) { Text("Scan again") } }
                     else EmptyState(
-                        Icons.Outlined.AutoFixHigh, "Create your first theme",
+                        AppIcons.AutoFix, "Create your first theme",
                         "Pick one of your ${packs.size} icon packs. Icon Mixer applies every icon it has for your ${apps.size} apps, then helps you fill in the rest.",
                     ) { Button(onClick = { showNew = true }) { Text("Choose an icon pack") } }
                 }
@@ -216,6 +199,11 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
                         onShare = { vm.shareTheme(t.id) { f -> shareFile(ctx, f, "application/zip", "Share theme") } },
                         onDelete = { deleting = t },
                     )
+                }
+                if (offer > 0) item {
+                    val pack = packs.firstOrNull { it.packageName == t.basePack }?.label ?: "The icon pack"
+                    QuietRow("$pack was updated: icons for $offer more ${if (offer == 1) "app" else "apps"}", "Add",
+                        onAction = { vm.takeOffer(t) }, onClose = { vm.dismissOffer(t) })
                 }
                 if (newApps.isNotEmpty()) item {
                     // One quiet row: new apps' icons, Review, and a clear close button.
@@ -235,7 +223,7 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
                             )
                             TextButton(onClick = { nav.navigate(Routes.editor(t.id, "NEW")) }) { Text("Review") }
                             IconButton(onClick = { vm.markAllSeen() }) {
-                                Icon(Icons.Outlined.Close, "Dismiss", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Icon(AppIcons.Close, "Dismiss", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -272,6 +260,15 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
             vm.smartFill(id, g, gen, others) { toReview -> if (toReview > 0) nav.navigate(Routes.editor(id, "REVIEW")) }
         }
     }
+    askGone?.let { (id, n) ->
+        AlertDialog(
+            onDismissRequest = { vm.askGone.value = null },
+            title = { Text("Update without $n ${if (n == 1) "icon" else "icons"}?") },
+            text = { Text("Their icon pack was uninstalled, so they can't be drawn again. Your home screen still has them; after this update those apps show their normal icons.") },
+            confirmButton = { TextButton(onClick = { vm.askGone.value = null; nav.navigate(Routes.fix(id)) }) { Text("Choose new icons") } },
+            dismissButton = { TextButton(onClick = { vm.askGone.value = null; vm.updatePackNow(id, evenIfGone = true) }) { Text("Update anyway") } },
+        )
+    }
     renaming?.let { th ->
         TextDialog("Rename theme", th.name, onDismiss = { renaming = null }) { vm.rename(th.id, it); renaming = null }
     }
@@ -286,6 +283,23 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
     }
 }
 
+/** One line with one action and a close button. */
+@Composable
+private fun QuietRow(text: String, action: String, onAction: () -> Unit, onClose: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Card(
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerHigh),
+        border = androidx.compose.foundation.BorderStroke(1.dp, cs.outlineVariant),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        Row(Modifier.padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            TextButton(onClick = onAction) { Text(action) }
+            IconButton(onClick = onClose) { Icon(AppIcons.Close, "Dismiss", tint = cs.onSurfaceVariant) }
+        }
+    }
+}
+
 @Composable
 private fun ThemeMenuButton(
     onEdit: () -> Unit, onRename: () -> Unit, onDuplicate: () -> Unit,
@@ -293,17 +307,17 @@ private fun ThemeMenuButton(
 ) {
     var menu by remember { mutableStateOf(false) }
     Box {
-        IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "Theme options") }
+        IconButton(onClick = { menu = true }) { Icon(AppIcons.MoreVert, "Theme options") }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(text = { Text("Edit icons") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) }, onClick = { menu = false; onEdit() })
-            DropdownMenuItem(text = { Text("Preview") }, leadingIcon = { Icon(Icons.Outlined.Visibility, null) }, onClick = { menu = false; onPreview() })
-            DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Outlined.DriveFileRenameOutline, null) }, onClick = { menu = false; onRename() })
-            DropdownMenuItem(text = { Text("Duplicate") }, leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) }, onClick = { menu = false; onDuplicate() })
-            DropdownMenuItem(text = { Text("Export") }, leadingIcon = { Icon(Icons.Outlined.FileDownload, null) }, onClick = { menu = false; onExport() })
-            DropdownMenuItem(text = { Text("Share") }, leadingIcon = { Icon(Icons.Outlined.Share, null) }, onClick = { menu = false; onShare() })
+            DropdownMenuItem(text = { Text("Edit icons") }, leadingIcon = { Icon(AppIcons.Edit, null) }, onClick = { menu = false; onEdit() })
+            DropdownMenuItem(text = { Text("Preview") }, leadingIcon = { Icon(AppIcons.Visibility, null) }, onClick = { menu = false; onPreview() })
+            DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(AppIcons.Rename, null) }, onClick = { menu = false; onRename() })
+            DropdownMenuItem(text = { Text("Duplicate") }, leadingIcon = { Icon(AppIcons.Copy, null) }, onClick = { menu = false; onDuplicate() })
+            DropdownMenuItem(text = { Text("Export") }, leadingIcon = { Icon(AppIcons.Download, null) }, onClick = { menu = false; onExport() })
+            DropdownMenuItem(text = { Text("Share") }, leadingIcon = { Icon(AppIcons.Share, null) }, onClick = { menu = false; onShare() })
             androidx.compose.material3.HorizontalDivider()
             val red = MaterialTheme.colorScheme.error
-            DropdownMenuItem(text = { Text("Delete", color = red) }, leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = red) }, onClick = { menu = false; onDelete() })
+            DropdownMenuItem(text = { Text("Delete", color = red) }, leadingIcon = { Icon(AppIcons.Delete, null, tint = red) }, onClick = { menu = false; onDelete() })
         }
     }
 }
@@ -317,7 +331,13 @@ private fun ActiveThemeCard(
 ) {
     val base = packs.firstOrNull { it.packageName == t.basePack }
     val cs = MaterialTheme.colorScheme
-    val needsExport = t.exportCount > 0 && t.updatedAt > t.lastExportedAt
+    val installs by InstallEvents.count.collectAsState()
+    val builds by vm.builds.collectAsState()
+    val build = builds[t.id]
+    val gone by vm.activeGone.collectAsState()
+    // Own packs are in [packs] too, so installing or removing one asks the phone again.
+    val installed = remember(t.id, t.packSuffix, installs, packs) { vm.isPackInstalled(t) }
+    val needsExport = remember(t, installs, packs) { vm.isWaiting(t) } && build?.working != true
     // Compact hero card: 2-line summary, inline status pills, and 1-tap primary actions.
     Card(
         onClick = { nav.navigate(Routes.editor(t.id)) },
@@ -357,8 +377,11 @@ private fun ActiveThemeCard(
                 )
             }
             if (previewIcons.isNotEmpty()) {
-                CompositionLocalProvider(LocalIconShape provides IconShape.of(t.iconShape), LocalIconScale provides t.iconScale, LocalIconTile provides com.iconforge.app.core.FlatTile.of(t)) {
-                    Row(Modifier.fillMaxWidth().padding(top = 8.dp, end = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                CompositionLocalProvider(LocalIconLook provides IconLook.of(t)) {
+                    val plate = packPlate(t.basePack, IconLook.of(t))
+                    val strip = Modifier.fillMaxWidth().padding(top = 8.dp, end = 6.dp)
+                    Row(if (plate == null) strip else strip.clip(RoundedCornerShape(12.dp)).background(plate).padding(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         previewIcons.forEach { IconImage(it, 28.dp) }
                     }
                 }
@@ -370,9 +393,8 @@ private fun ActiveThemeCard(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (needsExport) {
-                        val installed = vm.isPackInstalled(t)
                         StatusPill(
-                            icon = Icons.Outlined.Sync,
+                            icon = AppIcons.Sync,
                             text = if (installed) "Update pack" else "Re-export needed",
                             bg = cs.tertiaryContainer,
                             fg = cs.onTertiaryContainer,
@@ -381,7 +403,7 @@ private fun ActiveThemeCard(
                     }
                     if (reviewCount > 0) {
                         StatusPill(
-                            icon = Icons.Outlined.AutoFixHigh,
+                            icon = AppIcons.AutoFix,
                             text = "$reviewCount to review",
                             bg = cs.secondaryContainer,
                             fg = cs.onSecondaryContainer,
@@ -390,15 +412,26 @@ private fun ActiveThemeCard(
                     }
                 }
             }
+            if (gone > 0) Text(
+                "$gone ${if (gone == 1) "icon is" else "icons are"} missing because the icon pack was uninstalled",
+                style = MaterialTheme.typography.bodySmall, color = cs.error, modifier = Modifier.padding(top = 8.dp, end = 6.dp),
+            )
+            if (build?.working == true) Column(Modifier.fillMaxWidth().padding(top = 8.dp, end = 6.dp)) {
+                Text(build.text, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                LinearProgressIndicator(progress = { build.progress }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+            } else if (build?.failed == true) Text(
+                build.message ?: "The pack couldn't be built", style = MaterialTheme.typography.bodySmall, color = cs.error,
+                modifier = Modifier.padding(top = 8.dp, end = 6.dp),
+            )
             Gap(h = 10.dp)
             val compact = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
             val h = Modifier.height(34.dp)
             Row(Modifier.padding(end = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (coverage.missing > 0) {
                     Button(onClick = onAutoFill, modifier = h.weight(1.2f), contentPadding = compact) {
-                        Icon(Icons.Outlined.AutoFixHigh, null, Modifier.size(16.dp)); Gap(w = 4.dp); Text("Auto-fill", maxLines = 1)
+                        Icon(AppIcons.AutoFix, null, Modifier.size(16.dp)); Gap(w = 4.dp); Text("Auto-fill", maxLines = 1)
                     }
-                    FilledTonalButton(onClick = { nav.navigate(Routes.editor(t.id, "MISSING")) }, modifier = h.weight(1f), contentPadding = compact) {
+                    FilledTonalButton(onClick = { nav.navigate(Routes.fix(t.id)) }, modifier = h.weight(1f), contentPadding = compact) {
                         Text("Fix ${coverage.missing}", maxLines = 1)
                     }
                 } else {
@@ -463,7 +496,7 @@ private fun ThemeRow(
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 if (theme.exportCount > 0) {
                     Gap(w = 6.dp)
-                    Icon(Icons.Outlined.CheckCircle, "Exported", tint = cs.primary, modifier = Modifier.size(14.dp))
+                    Icon(AppIcons.CheckCircle, "Exported", tint = cs.primary, modifier = Modifier.size(14.dp))
                 }
             }
         }
@@ -474,7 +507,7 @@ private fun ThemeRow(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NewThemeDialog(packs: List<IconPackEntity>, preselect: String? = null, onDismiss: () -> Unit, onCreate: (String, String?) -> Unit) {
-    var pack by remember { mutableStateOf(preselect ?: packs.maxByOrNull { it.mappedComponents }?.packageName) }
+    var pack by remember { mutableStateOf(preselect ?: packs.filterNot { it.isOwn }.maxByOrNull { it.mappedComponents }?.packageName ?: packs.firstOrNull()?.packageName) }
     var name by remember { mutableStateOf("") }
     val cs = MaterialTheme.colorScheme
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -492,9 +525,9 @@ fun NewThemeDialog(packs: List<IconPackEntity>, preselect: String? = null, onDis
                 shape = RoundedCornerShape(16.dp),
                 label = { Text("Theme name") },
                 placeholder = { Text(packs.firstOrNull { it.packageName == pack }?.label ?: "My theme") },
-                leadingIcon = { Icon(Icons.Outlined.Palette, null) },
+                leadingIcon = { Icon(AppIcons.Palette, null) },
                 trailingIcon = {
-                    if (name.isNotEmpty()) IconButton(onClick = { name = "" }) { Icon(Icons.Outlined.Close, "Clear") }
+                    if (name.isNotEmpty()) IconButton(onClick = { name = "" }) { Icon(AppIcons.Close, "Clear") }
                 },
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                 modifier = Modifier.fillMaxWidth(),
@@ -508,7 +541,6 @@ fun NewThemeDialog(packs: List<IconPackEntity>, preselect: String? = null, onDis
             ) {
                 packs.forEach { p ->
                     val on = pack == p.packageName
-                    val isExported = p.packageName.startsWith(PackExporter.PACK_PREFIX)
                     Surface(
                         onClick = { pack = p.packageName },
                         shape = RoundedCornerShape(16.dp),
@@ -522,7 +554,7 @@ fun NewThemeDialog(packs: List<IconPackEntity>, preselect: String? = null, onDis
                             Column(Modifier.weight(1f)) {
                                 Text(p.label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    "${p.totalIcons} icons" + if (isExported) " · Exported pack" else "",
+                                    "${p.totalIcons} icons" + if (p.isOwn) " · made with Icon Mixer" else "",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = cs.onSurfaceVariant,
                                     maxLines = 1,
@@ -546,7 +578,7 @@ fun NewThemeDialog(packs: List<IconPackEntity>, preselect: String? = null, onDis
                             Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(cs.surfaceContainerHighest),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(Icons.Outlined.GridView, null, tint = cs.onSurfaceVariant)
+                            Icon(AppIcons.Grid, null, tint = cs.onSurfaceVariant)
                         }
                         Gap(w = 12.dp)
                         Column(Modifier.weight(1f)) {
@@ -606,7 +638,7 @@ fun AutoFillDialog(packLabel: String?, onDismiss: () -> Unit, onRun: (guesses: B
                 Text("Uses only $pack, so the theme keeps one look.",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Gap(h = 4.dp)
-                option(guesses, { guesses = it }, "Best guesses by name", "Icons in $pack whose name fits the app, e.g. \"bank\" for a banking app. You review these.")
+                option(guesses, { guesses = it }, "Best guesses by name", "Icons in $pack with the app's own name. You review these.")
                 option(generate, { generate = it }, "Generate the rest", "The app's own icon redrawn in $pack's style. You review these.")
                 option(others, { others = it }, "Also use my other icon packs", "Takes icons from your other packs too. Fills more apps, but mixes styles.")
             }

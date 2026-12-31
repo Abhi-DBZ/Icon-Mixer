@@ -17,14 +17,13 @@ class Settings(context: Context) {
     private val _seedColor = int("seedColor", DEFAULT_SEED)
     private val _activeTheme = MutableStateFlow(prefs.getLong("activeTheme", 0L))
     private val _notifyNewApps = bool("notifyNewApps", true)
-    private val _exportSize = int("exportSize", 192)
-    private val _includeWholePack = bool("includeWholePack", false)
     private val _editorList = bool("editorList", false)
     private val _autoUpdatePack = bool("autoUpdatePack", true)
-    private val _liveColours = bool("liveColours", false)
-    private val _shapeAllIcons = bool("shapeAllIcons", false)
     private val _autoUpdateCheck = bool("autoUpdateCheck", true)
     private val _tourDone = bool("tourDone", false)
+    private val _notifAsked = bool("notifAsked", false)
+    private val _dockApps = MutableStateFlow((prefs.getString("dockApps", "") ?: "").split('|').filter { it.isNotEmpty() })
+    private val _updatedPacks = MutableStateFlow(prefs.getStringSet("updatedPacks", emptySet())!!.toSet())
 
     val themeMode: StateFlow<Int> = _themeMode
     val pureBlack: StateFlow<Boolean> = _pureBlack
@@ -33,18 +32,23 @@ class Settings(context: Context) {
     val seedColor: StateFlow<Int> = _seedColor
     val activeTheme: StateFlow<Long> = _activeTheme
     val notifyNewApps: StateFlow<Boolean> = _notifyNewApps
-    val exportSize: StateFlow<Int> = _exportSize
-    /** Also copy every icon of the base pack into exports (themes apps installed later). */
-    val includeWholePack: StateFlow<Boolean> = _includeWholePack
     /** Theme editor shows a list instead of a grid. */
     val editorList: StateFlow<Boolean> = _editorList
     /** Rebuild + update the installed pack by itself when new apps get icons. */
     val autoUpdatePack: StateFlow<Boolean> = _autoUpdatePack
-    /** Export Material You (XML) pack icons as live resources instead of images. */
-    val liveColours: StateFlow<Boolean> = _liveColours
-    /** Cut every icon to the theme's shape, not only adaptive ones. */
-    val shapeAllIcons: StateFlow<Boolean> = _shapeAllIcons
-    /** Look for a new Icon Mixer release on GitHub once a day. */
+    /** The question about notifications was shown (once, after the first theme). */
+    val notifAsked: StateFlow<Boolean> = _notifAsked
+    fun setNotifAsked() { _notifAsked.value = true; prefs.edit().putBoolean("notifAsked", true).apply() }
+    /** Apps in the dock of the home-screen preview (component keys); empty = phone, messages, browser, camera. */
+    val dockApps: StateFlow<List<String>> = _dockApps
+    fun setDockApps(v: List<String>) { _dockApps.value = v; prefs.edit().putString("dockApps", v.joinToString("|")).apply() }
+    /** Icon packs updated since the user last looked: Home offers their new icons. */
+    val updatedPacks: StateFlow<Set<String>> = _updatedPacks
+    @Synchronized fun setPackUpdated(pkg: String, on: Boolean) {
+        val v = if (on) _updatedPacks.value + pkg else _updatedPacks.value - pkg
+        if (v != _updatedPacks.value) { _updatedPacks.value = v; prefs.edit().putStringSet("updatedPacks", v).apply() }
+    }
+    /** Look for a new Icon Mixer release on GitHub on opening the app and every few hours. */
     val autoUpdateCheck: StateFlow<Boolean> = _autoUpdateCheck
     /** The three-page intro has been seen. */
     val tourDone: StateFlow<Boolean> = _tourDone
@@ -60,7 +64,6 @@ class Settings(context: Context) {
     fun setDynamicColor(v: Boolean) { _dynamicColor.value = v; prefs.edit().putBoolean("dynamicColor", v).apply() }
     fun setActiveTheme(v: Long) { _activeTheme.value = v; prefs.edit().putLong("activeTheme", v).apply() }
     fun setNotifyNewApps(v: Boolean) { _notifyNewApps.value = v; prefs.edit().putBoolean("notifyNewApps", v).apply() }
-    fun setExportSize(v: Int) { _exportSize.value = v; prefs.edit().putInt("exportSize", v).apply() }
     fun setAutoUpdatePack(v: Boolean) { _autoUpdatePack.value = v; prefs.edit().putBoolean("autoUpdatePack", v).apply() }
     fun setAutoUpdateCheck(v: Boolean) { _autoUpdateCheck.value = v; prefs.edit().putBoolean("autoUpdateCheck", v).apply() }
     var lastUpdateCheck: Long
@@ -70,14 +73,23 @@ class Settings(context: Context) {
     var notifiedUpdate: String
         get() = prefs.getString("notifiedUpdate", "") ?: ""
         set(v) { prefs.edit().putString("notifiedUpdate", v).apply() }
-    fun setShapeAllIcons(v: Boolean) { _shapeAllIcons.value = v; prefs.edit().putBoolean("shapeAllIcons", v).apply() }
-    fun setLiveColours(v: Boolean) { _liveColours.value = v; prefs.edit().putBoolean("liveColours", v).apply() }
+    /** Last app version whose "What's new" sheet popped up by itself (once per version). */
+    var shownUpdate: String
+        get() = prefs.getString("shownUpdate", "") ?: ""
+        set(v) { prefs.edit().putString("shownUpdate", v).apply() }
     fun setEditorList(v: Boolean) { _editorList.value = v; prefs.edit().putBoolean("editorList", v).apply() }
-    fun setIncludeWholePack(v: Boolean) { _includeWholePack.value = v; prefs.edit().putBoolean("includeWholePack", v).apply() }
 
     var changedPackagesSeq: Int
         get() = prefs.getInt("changedSeq", 0)
         set(v) { prefs.edit().putInt("changedSeq", v).apply() }
+    /** The phone's boot number [changedPackagesSeq] belongs to: Android starts counting again at every restart. */
+    var changedPackagesBoot: Int
+        get() = prefs.getInt("changedBoot", -1)
+        set(v) { prefs.edit().putInt("changedBoot", v).apply() }
+    /** Theme mode last handed to Android for the start screen (-1 = never). */
+    var systemNightMode: Int
+        get() = prefs.getInt("systemNight", -1)
+        set(v) { prefs.edit().putInt("systemNight", v).apply() }
 
     companion object {
         /** The app icon's indigo. */

@@ -34,24 +34,54 @@ object PackLookAnalyzer {
 
     private fun share(cs: List<Int>, centre: Int, within: Double) = cs.count { dist(it, centre) <= within }.toDouble() / cs.size
 
+    /** Colour [k] of the way from [c1] to [c2]. */
+    private fun mix(c1: Int, c2: Int, k: Double): Int {
+        fun m(f: (Int) -> Int) = (f(c1) + (f(c2) - f(c1)) * k).toInt().coerceIn(0, 255)
+        return (0xFF shl 24) or (m(::r) shl 16) or (m(::g) shl 8) or m(::b)
+    }
+
+    /** Alpha of the logo cut by [cutLogo] (255 = logo), or null when nothing clear stands out. */
+    fun logoMask(px: IntArray, s: Int): ByteArray? = cutLogo(px, s)?.let { cut -> ByteArray(cut.size) { a(cut[it]).toByte() } }
+
     /**
      * The logo inside a normal (full-colour) app icon: opaque pixels that stand out from the
-     * icon's own background colour. Returns an alpha mask, or null when nothing clear stands out
-     * (or the "logo" would be most of the icon). [px] is a square ARGB array of side [s].
+     * icon's own background colour, everything else see-through. Pixels on the logo's edge are a
+     * blend of logo and background, so they become partly see-through in the logo's own colour:
+     * curves stay smooth. Null when nothing clear stands out (or the "logo" would be most of the
+     * icon). [px] is a square ARGB array of side [s].
      */
-    fun logoMask(px: IntArray, s: Int): ByteArray? {
+    fun cutLogo(px: IntArray, s: Int): IntArray? {
         val m = (s * 0.14f).toInt(); val c = s / 2
         val edge = listOf(px[m * s + c], px[c * s + m], px[c * s + s - 1 - m], px[(s - 1 - m) * s + c]).filter { a(it) > 200 }
         if (edge.size < 3) return null
         val bg = median(edge)
-        val mask = ByteArray(s * s)
-        var n = 0
-        for (i in px.indices) {
-            val q = px[i]
-            if (a(q) > 200 && dist(q, bg) > 70) { mask[i] = 0xFF.toByte(); n++ }
+        val d = DoubleArray(s * s) { if (a(px[it]) > 60) dist(px[it], bg) else 0.0 }
+        fun core(i: Int) = a(px[i]) > 200 && d[i] > 70
+        val share = px.indices.count { core(it) }.toDouble() / (s * s)
+        if (share !in 0.03..0.5) return null
+        val out = IntArray(s * s)
+        for (y in 0 until s) for (x in 0 until s) {
+            val i = y * s + x
+            // The clearest logo pixel close by tells what the edge pixel is blended with.
+            var best = i; var near = core(i); var edge = false
+            for (yy in maxOf(0, y - 1)..minOf(s - 1, y + 1)) for (xx in maxOf(0, x - 1)..minOf(s - 1, x + 1)) {
+                val j = yy * s + xx
+                if (core(j)) near = true else edge = true
+                if (a(px[j]) > 200 && d[j] > d[best]) best = j
+            }
+            out[i] = when {
+                !near -> 0
+                !edge -> px[i]
+                else -> {
+                    val k = d[i] / d[best]
+                    val alpha = (k * 255).toInt().coerceIn(0, 255)
+                    // A second logo colour next to the edge is no blend: it stays solid.
+                    if (core(i) && dist(px[i], mix(bg, px[best], k)) > 45) px[i]
+                    else if (alpha < 16) 0 else (alpha shl 24) or (px[best] and 0xFFFFFF)
+                }
+            }
         }
-        val share = n.toDouble() / (s * s)
-        return if (share in 0.03..0.5) mask else null
+        return out
     }
 
     /**

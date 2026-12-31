@@ -6,7 +6,7 @@ the full licence texts are at the links below.
 | Component | Licence | Copyright |
 |---|---|---|
 | Jetpack Compose, Material 3, AndroidX (Activity, Core, Lifecycle, Navigation, Room, WorkManager) | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) | The Android Open Source Project |
-| Material Icons (`material-icons-extended`) | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) | Google LLC |
+| Material Symbols (the app's own icons, drawn from the font) | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) | Google LLC |
 | apksig (`com.android.tools.build:apksig`) | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) | The Android Open Source Project |
 | Kotlin standard library, kotlinx.coroutines | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) | JetBrains s.r.o. and contributors |
 | MaterialKolor (`com.materialkolor:material-kolor`) | [MIT License](https://github.com/jordond/MaterialKolor/blob/main/LICENSE) | Jordon de Hoog |

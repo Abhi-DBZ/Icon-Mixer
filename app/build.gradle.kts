@@ -19,8 +19,8 @@ android {
         applicationId = "com.iconforge.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 36
-        versionName = "1.19.1"
+        versionCode = 37
+        versionName = "1.20.0"
     }
 
     // The app's own signing key (keystore/). Not the key that signs exported
@@ -71,7 +71,6 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended:1.7.8")
     // Builds a full Material You colour scheme from one seed colour (the colour picker).
     implementation("com.materialkolor:material-kolor:4.1.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")

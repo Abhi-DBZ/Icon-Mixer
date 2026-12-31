@@ -56,6 +56,23 @@ class PackLookTest {
     }
 
     @Test
+    fun cutLogoHasSoftEdges() {
+        // A dark disc on yellow whose rim is blended, as in any real icon.
+        val px = IntArray(s * s) { i ->
+            val x = i % s - 31.5; val y = i / s - 31.5
+            val k = (14.5 - Math.sqrt(x * x + y * y)).coerceIn(0.0, 1.0)
+            fun m(bg: Int, fg: Int) = (bg + (fg - bg) * k).toInt()
+            (0xFF shl 24) or (m(0xFF, 0x21) shl 16) or (m(0xD5, 0x21) shl 8) or m(0x4F, 0x21)
+        }
+        val cut = PackLookAnalyzer.cutLogo(px, s)
+        assertNotNull(cut)
+        val alphas = cut!!.map { it ushr 24 }
+        assertEquals(255, alphas[32 * s + 32])
+        assertEquals(0, alphas[4 * s + 4])
+        assertTrue("no half-clear pixels", alphas.count { it in 40..215 } > 20)
+    }
+
+    @Test
     fun colourfulPackIsNotTwoTone() {
         val colours = listOf(0xFFE53935, 0xFF1E88E5, 0xFF43A047, 0xFFFFB300, 0xFF8E24AA, 0xFF00897B, 0xFFF4511E, 0xFF6D4C41)
             .map { it.toInt() }

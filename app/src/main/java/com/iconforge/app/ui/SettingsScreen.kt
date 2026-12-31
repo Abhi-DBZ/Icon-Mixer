@@ -18,21 +18,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.Autorenew
-import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.Contrast
-import androidx.compose.material.icons.outlined.DarkMode
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.School
-import androidx.compose.material.icons.outlined.NotificationsActive
-import androidx.compose.material.icons.outlined.Palette
-import androidx.compose.material.icons.outlined.Sync
-import androidx.compose.material.icons.outlined.SystemUpdate
-import androidx.compose.material.icons.outlined.Update
-import androidx.compose.material.icons.outlined.Insights
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -82,6 +67,12 @@ fun SettingsScreen(vm: MainViewModel) {
     val apps by vm.apps.collectAsState()
     val packs by vm.packs.collectAsState()
     val themes by vm.themes.collectAsState()
+    // Android only shows its question while notifications aren't allowed yet.
+    val askNotify = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
+        s.setNotifAsked()
+        if (!ok) vm.say("Notifications are off for Icon Mixer. You can allow them in the phone's settings")
+    }
     var themeDialog by remember { mutableStateOf(false) }
     var colourDialog by remember { mutableStateOf(false) }
     var statsDialog by remember { mutableStateOf(false) }
@@ -94,23 +85,26 @@ fun SettingsScreen(vm: MainViewModel) {
             Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp),
         ) {
             Group("Appearance") {
-                item(Icons.Outlined.DarkMode, "Theme", null, value = modeName) { themeDialog = true }
-                item(Icons.Outlined.Palette, "Colour", if (wallpaperColours) "From your wallpaper" else colourName(seed),
+                item(AppIcons.DarkMode, "Theme", null, value = modeName) { themeDialog = true }
+                item(AppIcons.Palette, "Colour", if (wallpaperColours) "From your wallpaper" else colourName(seed),
                     trailing = { ColourDot(if (wallpaperColours) MaterialTheme.colorScheme.primary else Color(seed)); Chevron() }) { colourDialog = true }
                 val inLight = mode == Settings.MODE_LIGHT
                 toggle(
-                    Icons.Outlined.Contrast, "Pure black dark theme",
+                    AppIcons.Contrast, "Pure black dark theme",
                     if (inLight) "Applies when dark theme is active" else "True black backgrounds for AMOLED screens",
                     black, enabled = !inLight,
                 ) { s.setPureBlack(it) }
             }
             Group("Icon packs") {
-                item(Icons.Outlined.Sync, "Rescan apps and icon packs", "Find newly installed packs and apps") { vm.refresh() }
-                item(Icons.Outlined.Insights, "Statistics", "${apps.size} apps · ${packs.size} packs · ${themes.size} themes") { statsDialog = true }
+                item(AppIcons.Sync, "Rescan apps and icon packs", "Find newly installed packs and apps") { vm.refresh() }
+                item(AppIcons.Insights, "Statistics", "${apps.size} apps · ${packs.size} packs · ${themes.size} ${if (themes.size == 1) "theme" else "themes"}") { statsDialog = true }
             }
             Group("New apps") {
-                toggle(Icons.Outlined.NotificationsActive, "Notify about unthemed apps", "When a new app has no icon in your theme", notify) { s.setNotifyNewApps(it) }
-                toggle(Icons.Outlined.Autorenew, "Keep the installed pack up to date", "Updates it when new apps get icons", autoUpdate) { s.setAutoUpdatePack(it) }
+                toggle(AppIcons.Bell, "Notify about unthemed apps", "When a new app has no icon in your theme", notify) { on ->
+                    s.setNotifyNewApps(on)
+                    if (on && Build.VERSION.SDK_INT >= 33) askNotify.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                }
+                toggle(AppIcons.Sync, "Keep the installed pack up to date", "Updates it when new apps get icons", autoUpdate) { s.setAutoUpdatePack(it) }
             }
             Group("App updates") {
                 val status = when (val u = update) {
@@ -122,7 +116,7 @@ fun SettingsScreen(vm: MainViewModel) {
                     is MainViewModel.Update.Failed -> u.message
                 }
                 val available = update as? MainViewModel.Update.Available
-                item(Icons.Outlined.SystemUpdate, if (available != null) "Install update" else "Check for updates", status,
+                item(AppIcons.SystemUpdate, if (available != null) "Install update" else "Check for updates", status,
                     value = if (available != null) "Update" else null) {
                     when (val u = update) {
                         is MainViewModel.Update.Available -> vm.openUpdateSheet()
@@ -130,16 +124,16 @@ fun SettingsScreen(vm: MainViewModel) {
                         else -> vm.checkForUpdate(manual = true)
                     }
                 }
-                toggle(Icons.Outlined.Update, "Check automatically", "When you open the app, with a notification for new versions", autoCheck) { s.setAutoUpdateCheck(it) }
+                toggle(AppIcons.Update, "Check automatically", "When you open the app, with a notification for new versions", autoCheck) { s.setAutoUpdateCheck(it) }
             }
             (update as? MainViewModel.Update.Downloading)?.let {
                 LinearProgressIndicator(progress = { it.progress }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
             }
             Group("About") {
-                item(Icons.Outlined.Info, "Icon Mixer", "Version $version", trailing = {}) {}
-                item(Icons.Outlined.School, "Show the intro again", "Three short pages on how Icon Mixer works") { s.setTourDone(false) }
-                item(Icons.Outlined.Code, "Source code", "github.com/${Updater.REPO}",
-                    trailing = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) }) {
+                item(AppIcons.Info, "Icon Mixer", "Version $version", trailing = {}, onClick = null)
+                item(AppIcons.School, "Show the intro again", "Three short pages on how Icon Mixer works") { s.setTourDone(false) }
+                item(AppIcons.Code, "Source code", "github.com/${Updater.REPO}",
+                    trailing = { Icon(AppIcons.OpenInNew, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) }) {
                     ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Updater.PAGE)))
                 }
             }
@@ -168,7 +162,7 @@ fun SettingsScreen(vm: MainViewModel) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("${apps.size} apps on the home screen (${apps.count { it.isSystem }} system)")
                 Text("${packs.size} icon packs · ${packs.sumOf { it.totalIcons }} icons")
-                Text("${themes.size} themes")
+                Text(if (themes.size == 1) "1 theme" else "${themes.size} themes")
                 themes.forEach { t -> Text("· ${t.name}: ${t.themedApps}/${t.totalApps} (${(t.coverage * 100).toInt()}%)",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
@@ -186,7 +180,7 @@ private class GroupScope {
     val rows = ArrayList<@Composable (RoundedCornerShape) -> Unit>()
 
     fun item(icon: ImageVector, title: String, hint: String?, value: String? = null,
-             trailing: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
+             trailing: (@Composable () -> Unit)? = null, onClick: (() -> Unit)?) {
         rows += { shape ->
             SettingRow(icon, title, hint, shape, onClick = onClick) {
                 when {
@@ -228,13 +222,13 @@ private fun Group(title: String, build: GroupScope.() -> Unit) {
 
 @Composable
 private fun SettingRow(
-    icon: ImageVector, title: String, hint: String?, shape: RoundedCornerShape, onClick: () -> Unit,
+    icon: ImageVector, title: String, hint: String?, shape: RoundedCornerShape, onClick: (() -> Unit)?,
     enabled: Boolean = true, trailing: @Composable () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     Surface(shape = shape, color = cs.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
         Row(
-            Modifier.clickable(enabled = enabled, onClick = onClick)
+            (if (onClick != null) Modifier.clickable(enabled = enabled, onClick = onClick) else Modifier)
                 .alpha(if (enabled) 1f else 0.45f)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -254,7 +248,7 @@ private fun SettingRow(
 }
 
 @Composable
-private fun Chevron() = Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun Chevron() = Icon(AppIcons.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
 
 @Composable
 private fun ColourDot(c: Color) = Box(Modifier.padding(end = 4.dp).size(20.dp).background(c, CircleShape))

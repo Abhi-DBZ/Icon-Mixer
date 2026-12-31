@@ -68,25 +68,14 @@ jobs:
             echo "signed=false" >> "$GITHUB_OUTPUT"
             echo "release=false" >> "$GITHUB_OUTPUT"
             if [ "$SHOULD_RELEASE" = "true" ]; then
-              echo "::notice::ANDROID_KEYSTORE_BASE64 and ANDROID_KEY_PROPERTIES secrets are not set — building debug-signed artifact only."
+              echo "::notice::ANDROID_KEYSTORE_BASE64 and ANDROID_KEY_PROPERTIES secrets are not set — building debug-signed only, no release."
             fi
           fi
 
       - name: Test and build
         run: |
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest :app:assembleRelease --stacktrace
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: IconMixer-apk
-          path: app/build/outputs/apk/release/*.apk
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: test-reports
-          path: app/build/reports/tests/
+          ./gradlew :app:testDebugUnitTest :app:assembleRelease
 
       - name: Publish GitHub Release for in-app updates
         if: steps.sign.outputs.release == 'true'

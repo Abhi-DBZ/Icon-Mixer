@@ -17,10 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoFixHigh
-import androidx.compose.material.icons.outlined.InstallMobile
-import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -42,15 +38,15 @@ private class TourPage(val icon: ImageVector, val title: String, val body: Strin
 
 private val pages = listOf(
     TourPage(
-        Icons.Outlined.Palette, "Start from an icon pack",
+        AppIcons.Palette, "Start from an icon pack",
         "Icon Mixer reads the icon packs installed on your phone. Any pack that works with Nova or Lawnchair will do.",
     ),
     TourPage(
-        Icons.Outlined.AutoFixHigh, "Make it your theme",
+        AppIcons.AutoFix, "Make it your theme",
         "A theme takes every icon your pack has, then helps with the rest: pick icons from other packs or your gallery, or let Auto-fill make matching ones.",
     ),
     TourPage(
-        Icons.Outlined.InstallMobile, "Export and apply",
+        AppIcons.Install, "Export and apply",
         "Export builds your theme into its own icon pack app. Install it, choose it in your launcher, and new apps get icons as you install them.",
     ),
 )

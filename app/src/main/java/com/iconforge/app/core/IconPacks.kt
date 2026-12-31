@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.content.res.Resources
 import android.os.Process
 import android.util.Xml
+import androidx.core.content.pm.PackageInfoCompat
 import com.iconforge.app.data.InstalledApp
 import com.iconforge.app.export.ApkBuilder
 import java.util.concurrent.ConcurrentHashMap
@@ -92,6 +93,21 @@ class LoadedPack(
     /** The name [icons] uses for this drawable's picture, so one picture is copied once. */
     fun canonical(name: String): String = sameAs[name] ?: name
 
+    /** One icon, ready to search and sort. */
+    class Entry(val name: String, val pretty: String, val squash: String)
+
+    /** Every icon A-Z by readable name (built once, off the main thread). */
+    val entries: List<Entry> by lazy {
+        icons.map { n -> IconNames.pretty(n).lowercase().let { Entry(n, it, IconNames.squash(n)) } }.sortedBy { it.pretty }
+    }
+
+    /** Icons matching [query] (all when blank), best match first, then A-Z. [category]: only that group. */
+    fun search(query: String, category: String? = null): List<String> {
+        val only = category?.let { categories[it]?.toHashSet() }
+        val base = if (only == null) entries else entries.filter { it.name in only }
+        return IconSearch.rank(query, base)
+    }
+
     val hasStyle get() = backs.isNotEmpty() || mask != null || upon != null
 
     private val ids = ConcurrentHashMap<String, Int>()
@@ -128,7 +144,7 @@ class IconPacks(private val context: Context) {
                 if (pkg == context.packageName || pkg in found) continue
                 val info = try { pm.getPackageInfo(pkg, 0) } catch (_: Exception) { continue }
                 val label = info.applicationInfo?.loadLabel(pm)?.toString() ?: pkg
-                found[pkg] = PackInfo(pkg, label, info.longVersionCode)
+                found[pkg] = PackInfo(pkg, label, PackageInfoCompat.getLongVersionCode(info))
             }
         }
         return found.values.sortedBy { it.label.lowercase() }
@@ -156,9 +172,19 @@ class IconPacks(private val context: Context) {
 
     fun cached(pkg: String): LoadedPack? = cache[pkg]
 
+    fun isInstalled(pkg: String): Boolean = try { pm.getPackageInfo(pkg, 0); true } catch (_: Exception) { false }
+
+    /** The pack was updated or removed: read it again, never mix its old ids with the new file. */
+    fun forget(pkg: String) {
+        cache.remove(pkg); resources.remove(pkg); modeRes.remove("$pkg#true"); modeRes.remove("$pkg#false")
+    }
+
+    /** Dark mode or wallpaper colours changed: take fresh resources. */
+    fun forgetResources() { resources.clear(); modeRes.clear() }
+
     suspend fun load(pkg: String): LoadedPack? = withContext(Dispatchers.IO) {
         locks.getOrPut(pkg) { Mutex() }.withLock {
-            val version = try { pm.getPackageInfo(pkg, 0).longVersionCode } catch (_: Exception) {
+            val version = try { PackageInfoCompat.getLongVersionCode(pm.getPackageInfo(pkg, 0)) } catch (_: Exception) {
                 cache.remove(pkg); resources.remove(pkg); return@withLock null
             }
             cache[pkg]?.takeIf { it.versionCode == version }?.let { return@withLock it }
@@ -317,42 +343,88 @@ object IconNames {
     fun squash(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
 }
 
+/** Search inside a pack: exact name, then start of the name, start of a word, anywhere. */
+object IconSearch {
+    fun rank(query: String, entries: List<LoadedPack.Entry>): List<String> {
+        val q = IconNames.squash(query)
+        if (q.isEmpty()) return entries.map { it.name }
+        val groups = List(4) { ArrayList<String>() }          // [entries] are A-Z already, so each group stays A-Z
+        for (e in entries) {
+            val short = IconNames.squash(e.pretty)
+            val g = when {
+                short == q || e.squash == q -> 0
+                short.startsWith(q) -> 1
+                e.pretty.split(' ').any { it.startsWith(q) } -> 2
+                short.contains(q) || e.squash.contains(q) -> 3
+                else -> continue
+            }
+            groups[g] += e.name
+        }
+        return groups.flatten()
+    }
+}
+
 /** Name-similarity suggestions: which icons in a pack probably fit an app. */
 object Suggest {
     private val stop = setOf(
-        "com", "org", "net", "www", "android", "app", "apps", "mobile", "google", "the", "and", "for",
+        "com", "org", "net", "www", "android", "app", "apps", "mobile", "the", "and", "for",
         "lite", "pro", "free", "inc", "ltd", "activity", "main", "launcher", "client",
     )
 
-    fun tokens(label: String, packageName: String): List<String> =
-        (label.lowercase().split(Regex("[^a-z0-9]+")) + packageName.lowercase().split('.', '_'))
-            .filter { it.length >= 3 && it !in stop }
-            .distinct()
+    /** Makers' names: they say who made the app, not which app it is. */
+    private val makers = setOf(
+        "google", "microsoft", "samsung", "amazon", "meta", "facebook", "adobe", "apple", "oneplus", "oppo", "oplus", "coloros",
+        "xiaomi", "miui", "huawei", "sony", "motorola", "asus", "jio", "tata", "yahoo", "yandex", "zoho",
+    )
+
+    /** Words that only say which version of an icon this is. */
+    private val variants = setOf("alt", "new", "old", "icon", "logo", "dark", "light", "round")
+
+    /** An icon that may fit; [confident]: the name you see on the home screen matches it. */
+    data class Hit(val name: String, val score: Int, val confident: Boolean)
+
+    private fun words(s: String) = s.lowercase().split(Regex("""[^\p{L}\p{N}]+""")).filter { it.isNotEmpty() }
+
+    /** The app's own words: "Zomato: Food Delivery" is Zomato. */
+    private fun nameWords(label: String): List<String> {
+        val short = label.split(":", " - ", " | ", " \u2013 ", "(").first()
+        val all = words(short).distinct()
+        return all.filter { it.length >= 2 && it !in stop }.ifEmpty { all }
+    }
 
     fun rank(label: String, packageName: String, icons: List<String>, limit: Int = 30): List<String> =
-        rankScored(label, packageName, icons, limit).map { it.first }
+        rankScored(label, packageName, icons, limit).map { it.name }
 
-    /** Score ≥ [CONFIDENT] means a whole word of the app's name matches the icon name. */
-    const val CONFIDENT = 7
-
-    fun rankScored(label: String, packageName: String, icons: List<String>, limit: Int = 30): List<Pair<String, Int>> {
-        val toks = tokens(label, packageName)
-        if (toks.isEmpty()) return emptyList()
-        val joined = label.lowercase().replace(Regex("[^a-z0-9]"), "")
-        return icons.asSequence().map { name ->
-            val parts = name.split('_')
-            var score = 0
-            if (joined.length >= 3 && name.replace("_", "") == joined) score += 20
-            for (t in toks) {
-                score += when {
-                    name == t -> 12
-                    t in parts -> 7
-                    t.length >= 4 && name.contains(t) -> 4
-                    parts.any { it.length >= 4 && t.contains(it) } -> 2
-                    else -> 0
-                }
+    /**
+     * Icons whose name fits the app, best first. The name you see decides. The hidden package name
+     * only helps to order icons and never makes one [Hit.confident]: it often holds the maker's
+     * name (Threads is "com.instagram.…").
+     */
+    fun rankScored(label: String, packageName: String, icons: List<String>, limit: Int = 30): List<Hit> {
+        val name = nameWords(label)
+        val own = name.filter { it !in makers }.ifEmpty { name }         // an app called just "Facebook" is its maker
+        val pkg = packageName.lowercase().split('.', '_').filter { it.length >= 3 && it !in stop && it !in makers && it !in name }.distinct()
+        val joined = IconNames.squash(label); val joinedOwn = own.joinToString("")
+        if (own.isEmpty() && pkg.isEmpty()) return emptyList()
+        return icons.asSequence().mapNotNull { icon ->
+            val parts = icon.lowercase().split('_').filter { it.isNotEmpty() }
+            val flat = parts.joinToString("")
+            val short = IconNames.squash(IconNames.pretty(icon))
+            val exact = joined.length >= 2 && (short == joined || flat == joined || (joinedOwn.length >= 3 && short == joinedOwn))
+            var score = if (exact) 40 else 0
+            var matched = 0
+            for (w in own) when {
+                w in parts -> { score += 10; matched++ }
+                w.length >= 4 && flat.contains(w) -> score += 4
             }
-            name to score
-        }.filter { it.second > 0 }.sortedByDescending { it.second }.take(limit).toList()
+            if (score == 0 && pkg.none { it in parts }) return@mapNotNull null
+            score += name.count { it in makers && it in parts } * 2
+            score += pkg.count { it in parts }.coerceAtMost(3)
+            // Words of the icon that are not the app's: "microsoft_word" is not Microsoft Teams.
+            val extra = if (exact) 0 else IconNames.pretty(icon).split(' ')
+                .count { p -> p !in name && p !in makers && p !in pkg && p !in stop && p !in variants && p.toIntOrNull() == null }
+            score = (score - extra * 2).coerceAtLeast(1)
+            Hit(icon, score, exact || (own.isNotEmpty() && matched == own.size && extra <= 1))
+        }.sortedWith(compareByDescending<Hit> { it.confident }.thenByDescending { it.score }.thenBy { it.name.length }).take(limit).toList()
     }
 }
